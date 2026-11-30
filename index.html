@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>High Jib — Tower Crane Operator</title>
+<meta name="description" content="High Jib: a realistic, endless tower crane operator simulator for your phone. Sit in the cab, sling, swing and land loads, pour concrete and build skyscrapers.">
+<meta name="theme-color" content="#14171b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="High Jib">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "./js/vendor/three.min.js" } }</script>
+<link rel="modulepreload" href="js/vendor/three.min.js">
+<link rel="modulepreload" href="js/main.js">
+</head>
+<body>
+<canvas id="c" aria-label="Game view"></canvas>
+
+<!-- ======================= HUD ======================= -->
+<div id="hud" class="hidden">
+  <div id="radio" class="panel">
+    <div class="radio-head"><span class="radio-led"></span><span id="radioWho">Banksman</span><span id="radioCh">CH 4</span></div>
+    <div id="radioMsg">Radio check…</div>
+  </div>
+
+  <div id="jobCard" class="panel">
+    <div id="jobTitle">Waiting for the banksman…</div>
+    <div id="jobStep"></div>
+    <div id="jobMeta"></div>
+    <div id="jobBar"><div id="jobBarFill"></div></div>
+  </div>
+
+  <div id="statusBar" class="panel">
+    <div id="sbMoney">$0</div>
+    <div id="sbClock">07:00</div>
+    <div id="sbWind"><span id="sbWindArrow">↑</span><span id="sbWindVal">0 km/h</span></div>
+    <button id="btnPause" class="iconbtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  </div>
+
+  <div id="lmi" class="panel">
+    <div class="lmi-row"><span>LOAD</span><b id="lmiLoad">0.00 t</b></div>
+    <div class="lmi-row"><span>MAX</span><b id="lmiMax">10.0 t</b></div>
+    <div id="lmiBar"><div id="lmiFill"></div><div class="lmi-tick t90"></div><div class="lmi-tick t100"></div></div>
+    <div class="lmi-row"><span>RADIUS</span><b id="lmiRad">0.0 m</b></div>
+    <div class="lmi-row"><span>HOOK</span><b id="lmiHook">0.0 m</b></div>
+    <div class="lmi-row"><span>SLEW</span><b id="lmiSlew">0°</b></div>
+    <div class="lmi-row small"><span id="lmiWindL">WIND</span><b id="lmiWind">0</b></div>
+  </div>
+
+  <div id="pip" class="hidden">
+    <div class="pip-label"><span class="rec"></span>HOOK CAM</div>
+    <div class="pip-cross"></div>
+    <div id="pipInfo"></div>
+    <div id="pipTarget"></div>
+  </div>
+
+  <div id="joyL" class="joy" data-side="L">
+    <div class="joy-base">
+      <span class="jl cap">SLEW · TROLLEY</span>
+      <span class="jl top">OUT</span>
+      <span class="jl bottom">IN</span>
+      <span class="jl left">◀</span>
+      <span class="jl right">▶</span>
+      <div class="joy-ring"></div>
+      <div class="joy-knob"></div>
+    </div>
+  </div>
+  <div id="joyR" class="joy" data-side="R">
+    <div class="joy-base">
+      <span class="jl cap">HOIST</span>
+      <span class="jl top" id="jlRT">▲ UP</span>
+      <span class="jl bottom" id="jlRB">▼ DOWN</span>
+      <div class="joy-ring"></div>
+      <div class="joy-knob"></div>
+    </div>
+  </div>
+
+  <div id="actionBar">
+    <button id="bHorn" class="abtn" aria-label="Horn"><svg viewBox="0 0 24 24"><path d="M3 10v4h3l5 4V6L6 10H3z"/><path d="M15 9a4 4 0 0 1 0 6M17.5 6.5a8 8 0 0 1 0 11"/></svg><i>HORN</i></button>
+    <button id="bPrec" class="abtn" aria-label="Precision mode"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><i>FINE</i></button>
+    <button id="bPip" class="abtn" aria-label="Hook camera"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/></svg><i>CAM</i></button>
+    <button id="bView" class="abtn" aria-label="Change view"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><i>VIEW</i></button>
+    <button id="bLook" class="abtn" aria-label="Auto look"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="4"/></svg><i>TRACK</i></button>
+    <button id="bStop" class="abtn stop" aria-label="Emergency stop"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 8l8 8M16 8l-8 8"/></svg><i>E-STOP</i></button>
+  </div>
+
+  <div id="offArrow" class="hidden"><svg viewBox="0 0 24 24"><path d="M12 2l8 14h-5v6H9v-6H4z"/></svg><span id="offArrowTxt"></span></div>
+  <div id="toasts"></div>
+  <div id="bigMsg" class="hidden"></div>
+  <div id="tutorial" class="hidden"><div id="tutText"></div><div class="tut-btns"><button id="tutSkip" class="btn ghost small">Skip tutorial</button><button id="tutNext" class="btn small">Next</button></div></div>
+  <div id="fps" class="hidden"></div>
+</div>
+
+<!-- ======================= SCREENS ======================= -->
+<div id="loading" class="screen">
+  <div class="logo-wrap">
+    <svg class="logo-crane" viewBox="0 0 120 80" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+        <path d="M44 78V22h8v56"/>
+        <path d="M44 30l8 8M52 38l-8 8M44 46l8 8M52 54l-8 8M44 62l8 8M44 22l8 8"/>
+        <path d="M8 18h108v5H8z"/>
+        <path d="M20 18l4 5M28 18l4 5M60 18l4 5M68 18l4 5M76 18l4 5M84 18l4 5M92 18l4 5M100 18l4 5"/>
+        <path d="M52 23h7v8h-7z" fill="currentColor"/>
+        <path d="M10 23h12v10H10z" fill="currentColor"/>
+        <path d="M94 23v26"/>
+        <path d="M90 49h8v4h-8zM94 53v4a3 3 0 1 1-3 3"/>
+      </g>
+    </svg>
+    <h1 class="logo">HIGH<span>JIB</span></h1>
+    <div class="logo-sub">TOWER CRANE OPERATOR</div>
+  </div>
+  <div class="load-bar"><div id="loadFill"></div></div>
+  <div id="loadText">Loading…</div>
+  <div id="loadTip"></div>
+</div>
+
+<div id="title" class="screen hidden">
+  <div class="title-inner">
+    <div class="logo-wrap small">
+      <h1 class="logo">HIGH<span>JIB</span></h1>
+      <div class="logo-sub">TOWER CRANE OPERATOR</div>
+    </div>
+    <div id="titleSite" class="title-site"></div>
+    <div class="menu-col" id="titleButtons"></div>
+    <div class="title-foot"><span id="titleVersion"></span> · <a href="#" id="titleCredits">Credits</a></div>
+  </div>
+</div>
+
+<div id="menu" class="screen hidden">
+  <div class="menu-panel">
+    <div class="menu-tabs" id="menuTabs"></div>
+    <div class="menu-body" id="menuBody"></div>
+    <button class="menu-close iconbtn" id="menuClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+</div>
+
+<div id="modal" class="screen hidden">
+  <div class="modal-box">
+    <h2 id="modalTitle"></h2>
+    <div id="modalBody"></div>
+    <div id="modalBtns" class="modal-btns"></div>
+  </div>
+</div>
+
+<div id="rotateHint" class="hidden">
+  <svg viewBox="0 0 64 64"><rect x="20" y="8" width="24" height="44" rx="4" fill="none" stroke="currentColor" stroke-width="3"/><path d="M50 40a18 18 0 0 1-18 18M50 40l-4 6M50 40l5 5" fill="none" stroke="currentColor" stroke-width="3"/></svg>
+  <p>Turn your phone sideways for the best view from the cab.</p>
+  <button class="btn small" id="rotateDismiss">Play in portrait</button>
+</div>
+
+<noscript><div class="noscript">High Jib needs JavaScript and WebGL to run.</div></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

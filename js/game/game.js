@@ -1,0 +1,823 @@
+// Game orchestrator: renderer, world lifecycle, main loop, cameras, saving, tutorial.
+import * as THREE from 'three';
+import { clamp, lerp, damp, wrapAngle, Emitter, setUnits, setCurrency, TAU } from '../core/util.js';
+import { RNG, randomSeed, hashString } from '../core/rng.js';
+import { setMaxAnisotropy } from '../core/textures.js';
+import { GeoBuilder, Materials, meshFrom } from '../core/geom.js';
+import { Input } from '../core/input.js';
+import { AudioEngine } from '../core/audio.js';
+import { CollisionWorld } from '../world/collision.js';
+import { Environment } from '../world/env.js';
+import { Weather, PRESETS } from '../world/weather.js';
+import { City } from '../world/city.js';
+import { Site, SITE_TYPES } from '../world/site.js';
+import { Vehicles } from '../world/vehicles.js';
+import { Workers } from '../world/workers.js';
+import { Birds } from '../world/birds.js';
+import { Crane, JB } from '../crane/crane.js';
+import { CRANE_MODELS, LIVERIES } from '../crane/models.js';
+import { Hook } from '../crane/hook.js';
+import { EYE } from '../crane/cab.js';
+import { Jobs } from './jobs.js';
+import { Radio } from './radio.js';
+import { Autopilot } from './autopilot.js';
+import { Career, loadSettings, saveSettings, loadCareer, newCareer, loadSite, saveSite, clearSite } from './career.js';
+import { HUD } from '../ui/hud.js';
+import { Menus } from '../ui/menus.js';
+
+const STEP = 1 / 120;
+const QUALITY = {
+  low: { pr: 1.0, shadows: 0, pip: [256, 192], pipHz: 15, city: 520, aa: false },
+  medium: { pr: 1.5, shadows: 1, pip: [320, 240], pipHz: 30, city: 720, aa: true },
+  high: { pr: 2.0, shadows: 2, pip: [400, 300], pipHz: 60, city: 900, aa: true },
+};
+
+const TUTORIAL = [
+  { text: 'Welcome to the cab — <b>50 metres up</b>. You run this tower crane. The <b>banksman</b> on the ground talks you through every lift on the radio (top left).', next: true },
+  { text: '<b>Left stick ↔</b>: push it left or right to <b>slew</b> the whole crane round. Give it a go.', check: (g, s) => Math.abs(g.crane.slew - s.slew0) > 0.12 },
+  { text: '<b>Left stick ↕</b>: push up to run the <b>trolley out</b> along the jib, down to bring it <b>in</b>.', check: (g, s) => Math.abs(g.crane.trolley - s.trolley0) > 3 },
+  { text: '<b>Right stick ↕</b>: push down to <b>lower</b> the hook, up to <b>hoist</b>.', check: (g, s) => Math.abs(g.crane.rope - s.rope0) > 3 },
+  { text: 'Drag anywhere else to <b>look around</b> — try looking down through the floor window. <b>Pinch</b> to zoom. <b>TRACK</b> keeps your eyes on the hook.', next: true },
+  { text: 'Loads swing like a pendulum. Start and stop gently, and tap <b>FINE</b> for slow, precise moves near the ground. The <b>hook camera</b> (left) looks straight down from the trolley.', next: true },
+  { text: 'The <b>LMI</b> panel (right) shows load against capacity at your radius. Capacity drops as you trolley out — at 100% the limiter cuts you out. Sound the <b>HORN</b> before swinging over people.', next: true },
+  { text: 'Your first job is coming in on the radio. Follow the <b>yellow marker</b>, then the <b>blue ghost</b> to the drop. Good luck!', next: true, final: true },
+];
+
+export class Game {
+  constructor(canvas) {
+    this.version = '1.0.0';
+    this.canvas = canvas;
+    this.events = new Emitter();
+    this.settings = loadSettings();
+    setUnits(this.settings.units);
+    setCurrency(this.settings.currency);
+    const cd = loadCareer();
+    this.career = new Career(cd || newCareer(), this.events);
+    this.firstRun = !cd;
+    this.hasSave = !!loadSite();
+    this.params = new URLSearchParams(location.search);
+    this.debug = this.params.has('debug');
+    this.timeScale = parseFloat(this.params.get('speed') || '1') || 1;
+    this.state = 'loading';
+    this.mode = 'cab';
+    this.time = 0;
+    this.hour = 7.2;
+    this.day = 1;
+    this.fps = 60;
+    this.frameN = 0;
+    this.acc = 0;
+    this.saveT = 20;
+    this.look = { yaw: 0, pitch: -0.38, tYaw: 0, tPitch: -0.38 };
+    this.orbit = { yaw: 0.8, pitch: 0.45, dist: 150, target: new THREE.Vector3() };
+    this.trackOn = this.settings.autoLook;
+    this.pipVisible = this.settings.hookCam;
+    this.pipLarge = this.settings.hookCamLarge;
+    this.cameraShake = 0;
+    this.perf = { lowT: 0, highT: 0 };
+    this._initRenderer();
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 0.05, 4200);
+    this.orbitCam = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 5000);
+    this.hookCam = new THREE.PerspectiveCamera(45, 4 / 3, 0.5, 600);
+    this.camera.layers.enable(1);
+    this.orbitCam.layers.enable(1);
+    this.activeCam = this.orbitCam;
+    this.env = new Environment(this.scene, this.renderer, { shadows: this.q.shadows });
+    this.weather = new Weather(this.scene, 1, { mode: this.settings.weatherMode === 'dynamic' ? 'dynamic' : 'fixed', preset: this.settings.weatherMode === 'dynamic' ? undefined : this.settings.weatherMode });
+    this.weather.onLightning = (d) => { this.env.lightning(); this.audio.thunder(d); };
+    this.hud = new HUD();
+    this.audio = new AudioEngine(this.settings);
+    this.menus = new Menus(this);
+    this.input = new Input({ joyL: document.getElementById('joyL'), joyR: document.getElementById('joyR'), lookTarget: canvas }, this.settings);
+    this.input.anyInputCb = () => this.audio.unlock();
+    this.autopilot = new Autopilot(this);
+    this._bindControls();
+    this._initPip();
+    window.addEventListener('resize', () => this._resize());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { this.save(); this.audio.suspend(); if (this.state === 'playing') this.pause('site'); }
+      else this.audio.resume();
+    });
+    window.addEventListener('pagehide', () => this.save());
+    this.events.on('achievement', (a) => { this.hud.toast(`<div class="sub">ACHIEVEMENT UNLOCKED</div>${a.icon} <b>${a.name}</b><div class="sub">${a.desc}</div>`, 'ach', 4.5); this.audio.fanfare(); });
+    this.events.on('promoted', (gr) => { this.hud.big('PROMOTED!', 'ok', 3); this.hud.toast(`You're now a <b>${gr.name}</b>`, 'ok', 5); this.audio.fanfare(); });
+    if (this.debug) window.__hj = this;
+  }
+
+  _initRenderer() {
+    const qName = this.settings.quality === 'auto' ? (this._guessQuality()) : this.settings.quality;
+    this.qName = qName;
+    this.q = { ...QUALITY[qName] };
+    const r = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: this.q.aa, powerPreference: 'high-performance', stencil: false });
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.shadowMap.autoUpdate = false;
+    r.toneMapping = THREE.NeutralToneMapping;
+    r.toneMappingExposure = 1.0;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer = r;
+    setMaxAnisotropy(r.capabilities.getMaxAnisotropy());
+    this.maxPR = Math.min(window.devicePixelRatio || 1, this.q.pr) * this.settings.resScale;
+    this.pixelRatio = this.maxPR;
+    r.setPixelRatio(this.pixelRatio);
+    r.setSize(innerWidth, innerHeight, false);
+  }
+
+  _guessQuality() {
+    const dpr = window.devicePixelRatio || 1;
+    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+    const cores = navigator.hardwareConcurrency || 4;
+    if (mobile && cores <= 4) return 'low';
+    if (mobile) return 'medium';
+    return dpr > 1.5 ? 'medium' : 'high';
+  }
+
+  _initPip() {
+    this.pipRT = new THREE.WebGLRenderTarget(this.q.pip[0], this.q.pip[1], { depthBuffer: true });
+    this.overlayScene = new THREE.Scene();
+    this.overlayCam = new THREE.OrthographicCamera(0, innerWidth, innerHeight, 0, -1, 1);
+    this.pipQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: this.pipRT.texture, toneMapped: true, depthTest: false }));
+    this.overlayScene.add(this.pipQuad);
+    this.pipT = 0;
+  }
+
+  // ---------------------------------------------------------------- world lifecycle
+  async boot(progress) {
+    progress(0.3, 'Surveying the site…');
+    await nextFrame();
+    const saved = loadSite();
+    if (saved) {
+      try { this.buildSite(saved.seed, saved.type, saved); }
+      catch (e) { console.error('Save restore failed, starting fresh', e); clearSite(); this.buildSite(randomSeed(), 'tower', null); }
+    } else this.buildSite(randomSeed(), this.firstRun ? 'tower' : Object.keys(SITE_TYPES)[Math.floor(Math.random() * 4)], null);
+    progress(0.85, 'Erecting the crane…');
+    await nextFrame();
+    this._resize();
+    this.state = 'title';
+    this.mode = 'orbit';
+    progress(1, 'Ready');
+  }
+
+  buildSite(seed, type, saved) {
+    this._disposeSite();
+    const c = this.career.d;
+    if (!saved) {
+      if (c.pendingCrane) { c.crane = c.pendingCrane; c.pendingCrane = null; }
+      if (c.pendingLivery) { c.livery = c.pendingLivery; c.pendingLivery = null; }
+    }
+    const modelId = saved?.crane?.model || c.crane || 'hj150';
+    const model = CRANE_MODELS[modelId] || CRANE_MODELS.hj150;
+    const livery = LIVERIES.find((l) => l.id === (saved?.crane?.livery || c.livery)) || LIVERIES[0];
+    this.seed = seed;
+    this.rng = new RNG(seed + ':game:' + (saved ? saved.jobsDone || 0 : 0) + ':' + Date.now() % 1000);
+    this.world = new CollisionWorld(8);
+    this.site = new Site(this.scene, this.world, { seed, type, reachMax: model.jib - 2, state: saved?.site, daysWithoutAccident: saved?.site?.daysWithoutAccident });
+    this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city });
+    // crane height
+    const climbing = type === 'tower' || type === 'hotel';
+    let sections;
+    if (saved?.crane?.sections) sections = saved.crane.sections;
+    else {
+      const H = model.sectionH;
+      if (climbing) {
+        const now = Math.max(...this.site.buildings.map((b) => b.workY));
+        sections = Math.ceil((now + 32 - 1.12 - 0.2) / H);
+      } else {
+        const fin = Math.max(...this.site.buildings.map((b) => b.slabY(b.floors) + (b.roofType === 'pitched' ? 7 : 3)));
+        sections = Math.ceil((fin + 15 - 1.12 - 0.2) / H);
+      }
+      sections = clamp(sections, 7, 40);
+    }
+    this.crane = new Crane(this.scene, model, livery, { sections, slew: saved?.crane?.slew ?? 0.6, trolley: saved?.crane?.trolley ?? 20, rope: saved?.crane?.rope ?? 22 });
+    this.crane.setClimbFrameVisible(climbing);
+    this.crane.cab.setLoadChart(model);
+    this.crane.cab.head.add(this.camera);
+    this.crane.cab.setHookCamTexture(this.pipRT.texture);
+    this._craneColliders();
+    this.hook = new Hook(this.scene, this.world, livery);
+    this.hook.reset(this.crane);
+    this.birds = new Birds(this.scene, this.crane);
+    this.vehicles = new Vehicles(this.scene, this.site, this.world, this.audio);
+    this.workers = new Workers(this.scene);
+    this.radio = new Radio(this.hud, this.audio, this.settings, this.rng.fork('radio'));
+    this.jobs = new Jobs(this);
+    this.jobs.setupCrew();
+    // a waste skip left up on a deck from a previous session
+    const wsUp = [...this.site.loads].find((l) => l.typeId === 'wasteSkip' && l.state === 'wasteOn');
+    if (wsUp) {
+      let best = null, bd = 1e9;
+      for (const b of this.site.buildings) { const d = Math.hypot(b.cx - wsUp.center.x, b.cz - wsUp.center.z); if (d < bd) { bd = d; best = b; } }
+      this.jobs.wasteState = { building: best, load: wsUp, jobsSince: 3 };
+    }
+    this.site.events.on('floorComplete', (b) => this._floorComplete(b));
+    this.site.events.on('toppedOut', (b) => this._toppedOut(b));
+    this.hour = saved?.hour ?? 8.5;
+    this.day = saved?.day ?? 1;
+    this.jobsDone = saved?.jobsDone || 0;
+    { const st = this.career.d.stats; this.dayStart = { lifts: st.lifts, pours: st.pours, earnings: st.earnings, floors: st.floors }; }
+    this.weather.rng = new RNG(seed + ':wx');
+    if (saved?.weather && this.settings.weatherMode === 'dynamic') this.weather.setPreset(saved.weather, true);
+    this.ties = null;
+    this.siteCompleteShown = this.site.buildings.every((x) => x.done && x.facade >= x.floors);
+    this._updateTies();
+    this.applyUpgrades();
+    this.applySettings();
+    this.hud.jobChanged(null);
+    this.orbit.target.set(0, this.crane.mastTopY * 0.4, 0);
+    this.env.northOffset = (hashString(seed) % 628) / 100;
+    if (!saved) { c.stats.sites = c.stats.sites || 0; }
+  }
+
+  _disposeSite() {
+    if (!this.site) return;
+    this.jobs.abort();
+    this.radio.stop();
+    for (const k of ['vehicles', 'workers', 'birds']) this[k].dispose();
+    this.crane.cab.head.remove(this.camera);
+    this.crane.dispose();
+    for (const m of [this.hook.block, ...this.hook.ropes, this.hook.linkMesh, this.hook.segMesh, this.hook.master, this.hook.legHooks, this.hook.dropMarker, this.hook.laser]) this.scene.remove(m);
+    for (const m of [this.jobs.ring, this.jobs.beam, this.jobs.ghost, this.jobs.arrowTip, this.jobs.stream, this.jobs.splash, this.jobs.tagLines]) this.scene.remove(m);
+    if (this.ties) this.scene.remove(this.ties);
+    this.site.dispose();
+    this.city.dispose();
+    this.site = null;
+  }
+
+  _craneColliders() {
+    const c = this.crane, w = c.model.mastW / 2 + 0.05;
+    if (this.mastCollider) this.world.remove(this.mastCollider);
+    this.mastCollider = this.world.addBox(-w, 0, -w, w, c.mastTopY + 1.2, w, 'mast', c);
+    if (this.frameCollider) { this.world.remove(this.frameCollider); this.frameCollider = null; }
+    if (c.climbFrame.visible) {
+      const f = c.model.mastW / 2 + 0.75;
+      this.frameCollider = this.world.addBox(-f, c.mastTopY - (c.climbFrameH || 7.5) - 0.1, -f, f, c.mastTopY - 0.1, f, 'climbframe', c);
+    }
+  }
+
+  _updateTies() {
+    // mast ties to the main building for tall climbing cranes
+    if (this.ties) { this.scene.remove(this.ties); this.ties.traverse((o) => o.geometry && o.geometry.dispose()); this.ties = null; }
+    const c = this.crane;
+    if (!c.climbFrame.visible) return;
+    const b = this.site.buildings[0];
+    const g = new GeoBuilder();
+    const w = c.model.mastW / 2 + 0.2;
+    const near = { x: clamp(0, b.rect.x0, b.rect.x1), z: clamp(0, b.rect.z0, b.rect.z1) };
+    for (let y = 32; y < c.mastTopY - 14 && y < b.topY - 1; y += 28) {
+      g.box(2 * w, 0.4, 0.3, 0, y, w, 0x3a6fb0); g.box(2 * w, 0.4, 0.3, 0, y, -w, 0x3a6fb0);
+      g.box(0.3, 0.4, 2 * w, w, y, 0, 0x3a6fb0); g.box(0.3, 0.4, 2 * w, -w, y, 0, 0x3a6fb0);
+      const dx = near.x, dz = near.z;
+      const len = Math.hypot(dx, dz);
+      const nx = dx / len, nz = dz / len, px = -nz, pz = nx;
+      for (const s of [-1, 1]) {
+        const ax = nx * w + px * s * w * 0.8, az = nz * w + pz * s * w * 0.8;
+        const bx = near.x + px * s * 2.2, bz = near.z + pz * s * 2.2;
+        g.barXYZ(ax, y, az, bx, y, bz, 0.22, 0x3a6fb0);
+        g.box(0.6, 0.6, 0.6, bx, y, bz, 0x3b3f44);
+      }
+    }
+    if (!g.empty) { this.ties = meshFrom(g); this.scene.add(this.ties); }
+  }
+
+  newSite(type, seed) {
+    this.menus.close();
+    this.menus.el.menu.classList.add('hidden');
+    const done = this.site && this.site.summary().complete;
+    if (done) this.career.d.stats.sites++;
+    clearSite();
+    this.buildSite(seed || randomSeed(), type, null);
+    this.hasSave = true;
+    this.save();
+    this.career.save();
+    this.startPlaying(true);
+    this.hud.big(this.site.name.toUpperCase(), 'ok', 3);
+    this.radio.say(`Welcome to ${this.site.name}. ${SITE_TYPES[this.site.type].name} for ${this.site.company}. Crane's been certified, first lift coming up.`, { who: 'Site manager' });
+  }
+
+  // ---------------------------------------------------------------- state
+  startPlaying(fresh = false) {
+    this.audio.unlock();
+    if (this.radio) this.radio.unlock();
+    this.menus.hideTitle();
+    this.menus.el.menu.classList.add('hidden');
+    this.state = 'playing';
+    this.mode = 'cab';
+    this.hud.show(true);
+    this.hasSave = true;
+    this._resize();
+    this._wakeLock(true);
+    if (!this.settings.tutorialDone) this.startTutorial();
+    else if (!fresh && this.radio) this.radio.say(`Morning! ${this.site.name}, ${this.site.buildings.filter((b) => !b.done).length} building${this.site.buildings.filter((b) => !b.done).length === 1 ? '' : 's'} on the go. Radio check — you're loud and clear.`, {});
+    if (this.firstRun && this.career.d.stats.lifts === 0) this.jobs.cooldown = 3;
+    this.input.sticks.L.placeDefault();
+    this.input.sticks.R.placeDefault();
+    this._updateButtons();
+  }
+
+  pause(tab = 'site') {
+    if (this.state !== 'playing') return;
+    this.state = 'paused';
+    this.crane.input.slew = this.crane.input.trolley = this.crane.input.hoist = 0;
+    this.audio.horn(false);
+    this.menus.open(tab);
+    this.save();
+    this._wakeLock(false);
+  }
+
+  resume() {
+    if (this.menus.fromTitle) { this.menus.close(); return; }
+    this.menus.el.menu.classList.add('hidden');
+    if (this.state === 'paused') this.state = 'playing';
+    this._wakeLock(true);
+  }
+
+  quitToTitle() {
+    this.save();
+    this.menus.el.menu.classList.add('hidden');
+    this.state = 'title';
+    this.mode = 'orbit';
+    this.hud.show(false);
+    this.tutorial = null;
+    document.getElementById('tutorial').classList.add('hidden');
+    this.menus.showTitle(true);
+    this.radio.stop();
+  }
+
+  async _wakeLock(on) {
+    try {
+      if (on && 'wakeLock' in navigator && !this.wl) { this.wl = await navigator.wakeLock.request('screen'); this.wl.addEventListener('release', () => { this.wl = null; }); }
+      if (!on && this.wl) { await this.wl.release(); this.wl = null; }
+    } catch (e) { /* ignore */ }
+  }
+
+  toggleFullscreen() {
+    const d = document;
+    try {
+      if (!d.fullscreenElement) {
+        d.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) { /* ignore */ } }).catch(() => {});
+      } else d.exitFullscreen();
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---------------------------------------------------------------- controls
+  _bindControls() {
+    const I = this.input;
+    const $ = (id) => document.getElementById(id);
+    I.bindButton($('bHorn'), 'horn', { hold: true });
+    I.bindButton($('bPrec'), 'precision');
+    I.bindButton($('bPip'), 'hookcam');
+    I.bindButton($('bView'), 'view');
+    I.bindButton($('bLook'), 'track');
+    I.bindButton($('bStop'), 'estop');
+    $('btnPause').addEventListener('click', () => { this.audio.unlock(); this.pause('site'); });
+    $('pip').addEventListener('pointerdown', (e) => { e.stopPropagation(); this.pipLarge = !this.pipLarge; this.settings.hookCamLarge = this.pipLarge; saveSettings(this.settings); });
+    I.on('horn', () => { if (this.state !== 'playing') return; this.audio.horn(true); this.jobs.horn(); this.hornHeld = true; });
+    I.on('hornUp', () => { this.audio.horn(false); this.hornHeld = false; });
+    I.on('precision', () => { if (this.state !== 'playing') return; this.crane.precision = !this.crane.precision; this.hud.toast(this.crane.precision ? 'FINE mode — 30% speed' : 'Normal speed', '', 1.4); this._updateButtons(); });
+    I.on('hookcam', () => { if (this.state !== 'playing') return; this.pipVisible = !this.pipVisible; this.settings.hookCam = this.pipVisible; saveSettings(this.settings); this._updateButtons(); });
+    I.on('view', () => { if (this.state !== 'playing') return; this.mode = this.mode === 'cab' ? 'orbit' : this.mode === 'orbit' ? 'hook' : 'cab'; this.hud.toast({ cab: 'Cab view', orbit: 'Site view — drag to orbit', hook: 'Hook camera' }[this.mode], '', 1.3); if (this.mode === 'orbit') { this.orbit.yaw = this.crane.slew + Math.PI * 0.8; this.orbit.pitch = 0.78; this.orbit.dist = 110; } });
+    I.on('view1', () => { this.mode = 'cab'; }); I.on('view2', () => { this.mode = 'orbit'; }); I.on('view3', () => { this.mode = 'hook'; });
+    I.on('track', () => { this.trackOn = !this.trackOn; this.settings.autoLook = this.trackOn; saveSettings(this.settings); this.hud.toast(this.trackOn ? 'Hook tracking on' : 'Hook tracking off', '', 1.3); this._updateButtons(); });
+    I.on('estop', () => {
+      if (this.state !== 'playing') return;
+      this.crane.estop = !this.crane.estop;
+      if (this.crane.estop) { this.audio.beep('estop'); this.hud.big('EMERGENCY STOP', 'danger', 9999); this.radio.say('E-stop! Everyone hold!', { urgent: true }); }
+      else { this.hud.big('E-STOP RESET', 'ok', 1.5); }
+      this._updateButtons();
+    });
+    I.on('pause', () => { if (this.state === 'playing') this.pause('site'); else if (this.state === 'paused') this.resume(); });
+    I.on('map', () => { if (this.state === 'playing') this.pause('site'); });
+    I.on('lights', () => { if (!this.crane) return; this.crane.lightsOn = !this.crane.lightsOn; this.manualLights = true; this.hud.toast(this.crane.lightsOn ? 'Floodlights on' : 'Floodlights off', '', 1.2); });
+    I.on('resetLook', () => { this.look.tYaw = 0; this.look.tPitch = -0.38; this.input.look.zoom = 1; });
+    I.on('debug', () => { if (this.debug) { this.autopilot.enabled = !this.autopilot.enabled; this.hud.toast('Autopilot ' + (this.autopilot.enabled ? 'ON' : 'OFF')); } });
+    const tn = $('tutNext'), ts = $('tutSkip');
+    tn.addEventListener('click', () => this._tutNext());
+    ts.addEventListener('click', () => this._tutEnd());
+  }
+
+  _updateButtons() {
+    this.hud.setButtons({ precision: this.crane?.precision, pip: this.pipVisible, track: this.trackOn, estop: this.crane?.estop });
+  }
+
+  applySettings(key) {
+    const S = this.settings;
+    this.audio.applyVolumes();
+    if (this.hook) {
+      this.hook.markerEnabled = S.dropMarker;
+      this.pipVisible = S.hookCam;
+    }
+    if (key === 'resScale' || key === 'quality') {
+      const qn = S.quality === 'auto' ? this._guessQuality() : S.quality;
+      this.qName = qn;
+      this.q = { ...QUALITY[qn] };
+      this.maxPR = Math.min(window.devicePixelRatio || 1, this.q.pr) * S.resScale;
+      this.pixelRatio = this.maxPR;
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.env.setShadows(this.q.shadows);
+      this.pipRT.setSize(this.q.pip[0], this.q.pip[1]);
+      this._resize();
+    }
+    if (key === 'weatherMode') {
+      if (S.weatherMode === 'dynamic') this.weather.setMode('dynamic');
+      else this.weather.setMode('fixed', S.weatherMode);
+    }
+    if (key === 'autoLook') this.trackOn = S.autoLook;
+    const rt = document.getElementById('jlRT'), rb = document.getElementById('jlRB');
+    if (rt) { rt.textContent = S.realisticHoist ? '▼ LOWER' : '▲ UP'; rb.textContent = S.realisticHoist ? '▲ HOIST' : '▼ DOWN'; }
+    this._updateButtons();
+  }
+
+  applyUpgrades() {
+    const C = this.career;
+    if (!this.hook) return;
+    this.hook.antiSway = C.enabled('antisway') ? 1 : 0;
+    this.hook.laserEnabled = C.enabled('laser');
+    this.crane.cab.mug.visible = C.has('mug');
+    this.crane.cab.bobble.visible = C.has('bobble');
+    this.settings.airHorn = C.has('airhorn');
+    this.crane.ledBoost = C.has('leds') ? 1.8 : 1;
+  }
+
+  // ---------------------------------------------------------------- tutorial
+  startTutorial() {
+    this.tutorial = { i: 0, slew0: this.crane.slew, trolley0: this.crane.trolley, rope0: this.crane.rope };
+    this.jobs.cooldown = 1e9;
+    this._tutShow();
+  }
+  _tutShow() {
+    const t = this.tutorial;
+    const step = TUTORIAL[t.i];
+    document.getElementById('tutorial').classList.remove('hidden');
+    document.getElementById('tutText').innerHTML = step.text;
+    const nb = document.getElementById('tutNext');
+    nb.classList.toggle('hidden', !step.next);
+    nb.textContent = step.final ? 'Let\'s go' : 'Next';
+    t.slew0 = this.crane.slew; t.trolley0 = this.crane.trolley; t.rope0 = this.crane.rope;
+  }
+  _tutNext() {
+    const t = this.tutorial;
+    if (!t) return;
+    this.audio.beep('ui');
+    if (TUTORIAL[t.i].final) return this._tutEnd();
+    t.i++;
+    this._tutShow();
+  }
+  _tutEnd() {
+    this.tutorial = null;
+    document.getElementById('tutorial').classList.add('hidden');
+    this.settings.tutorialDone = true;
+    saveSettings(this.settings);
+    this.jobs.cooldown = 2;
+  }
+  _tutUpdate() {
+    const t = this.tutorial;
+    if (!t) return;
+    const step = TUTORIAL[t.i];
+    if (step.check && step.check(this, t)) {
+      this.audio.beep('ui');
+      t.i++;
+      if (t.i >= TUTORIAL.length) this._tutEnd(); else this._tutShow();
+    }
+  }
+
+  // ---------------------------------------------------------------- events
+  onJobComplete(j) {
+    this.jobsDone++;
+    this._checkSiteComplete();
+    this.career.save();
+    this.save();
+  }
+  onCraneClimbed() {
+    this._craneColliders();
+    this._updateTies();
+    this.hud.big('CRANE CLIMBED', 'ok', 2.5);
+    this.save();
+  }
+  _floorComplete(b) {
+    this.career.d.stats.floors++;
+    this.career.unlock('floor');
+    if (this.career.d.stats.floors >= 50) this.career.unlock('floors50');
+    this.hud.toast(`<b>${b.name}</b>: floor ${b.level} of ${b.floors} complete`, 'ok', 3.5);
+    this.career.earn(150 + b.level * 10, 200);
+    this.jobs.refreshDeckGangs();
+    this._updateTies();
+  }
+  _toppedOut(b) {
+    this.career.d.stats.buildings++;
+    this.career.unlock('topout');
+    this.hud.big('TOPPED OUT!', 'ok', 3.5);
+    this.audio.fanfare();
+    this.career.earn(2500 + b.floors * 120, 3000);
+    this.radio.say(`That's ${b.name} topped out! Tree's going up on the roof. Drinks on the site manager.`, { who: 'Site manager' });
+    this.jobs.refreshDeckGangs();
+    this._checkSiteComplete();
+  }
+
+  _checkSiteComplete() {
+    const s = this.site;
+    if (this.siteCompleteShown || !s.buildings.every((x) => x.done && x.facade >= x.floors)) return;
+    this.siteCompleteShown = true;
+    this.career.unlock('siteDone');
+    this.career.earn(10000, 8000);
+    setTimeout(() => {
+      this.menus.modal('Project complete! 🎉', `<p><b>${s.name}</b> is finished. Every building is topped out, clad and handed over to the fit-out trades.</p><p>Completion bonus: <b>${this.settings.currency}10,000</b>. Time to dismantle the crane and move to the next job.</p>`, [['Stay a while', 'btn ghost', () => {}], ['Next site', 'btn', () => this.menus.newSiteDialog()]]);
+    }, 3000);
+  }
+
+  // ---------------------------------------------------------------- saving
+  save() {
+    if (!this.site || this.state === 'loading') return;
+    const c = this.crane;
+    const loads = this.site.serializeLoads();
+    const hl = this.hook.load;
+    if (hl) {
+      const o = this.jobs.job && this.jobs.job.origin;
+      if (hl.typeId === 'skip') loads.push({ t: 'skip', x: this.site.skipStand.x, y: 0.08, z: this.site.skipStand.z, yaw: 0, m: hl.emptyMass, s: 'parked', b: 0, v: 0, o: {} });
+      else if (o && o.state !== 'truck' && o.state !== 'onTruck') loads.push({ t: hl.typeId, x: o.x, y: o.y, z: o.z, yaw: o.yaw, m: hl.mass, s: o.state, b: hl.building ? hl.building.id : 0, v: 0, o: hl.opt });
+    }
+    const data = {
+      v: 1, seed: this.seed, type: this.site.type, hour: this.hour, day: this.day, jobsDone: this.jobsDone, weather: this.weather.preset,
+      crane: { model: c.model.id, livery: c.livery.id, sections: c.sections, slew: c.slew, trolley: c.trolley, rope: c.rope },
+      site: { buildings: this.site.buildings.map((b) => b.serialize()), loads, daysWithoutAccident: this.site.daysWithoutAccident },
+    };
+    saveSite(data);
+    this.career.save();
+    this.hasSave = true;
+  }
+
+  // ---------------------------------------------------------------- loop
+  start() {
+    this.last = performance.now();
+    const loop = (t) => {
+      requestAnimationFrame(loop);
+      this.frame(t);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  frame(now) {
+    let dt = (now - this.last) / 1000;
+    this.last = now;
+    if (!(dt > 0)) dt = 1 / 60;
+    dt = Math.min(dt, 0.1);
+    this.fps = lerp(this.fps, 1 / Math.max(dt, 1e-3), 0.05);
+    this.frameN++;
+    if (!this.site) return;
+    const playing = this.state === 'playing';
+    // paused: render at reduced rate
+    if (this.state === 'paused' && this.frameN % 3 !== 0) return;
+    const axes = this.input.update(dt);
+    const sim = playing || this.state === 'title';
+    const sdt = dt * (playing ? this.timeScale : 1);
+    if (playing) {
+      if (this.autopilot.enabled) {
+        const a = this.autopilot.axes(sdt);
+        this.crane.input.slew = a.slew; this.crane.input.trolley = a.trolley; this.crane.input.hoist = a.hoist;
+      } else {
+        this.crane.input.slew = axes.slew; this.crane.input.trolley = axes.trolley; this.crane.input.hoist = axes.hoist;
+      }
+    } else if (this.state === 'title') {
+      // gentle idle slew for the title screen
+      this.crane.input.slew = Math.sin(this.time * 0.05) * 0.35;
+      this.crane.input.trolley = Math.sin(this.time * 0.07) * 0.3;
+      this.crane.input.hoist = Math.sin(this.time * 0.09) * 0.2;
+    }
+    if (sim) {
+      this.acc += sdt;
+      let n = 0;
+      const wind = (p, out) => this.weather.at(p, out);
+      while (this.acc >= STEP && n < 40) {
+        this.crane.step(STEP, this.hook.netKg);
+        this.hook.step(STEP, this.crane, wind);
+        this.acc -= STEP;
+        n++;
+      }
+      if (n >= 40) this.acc = 0;
+      this.time += sdt;
+      this._advanceClock(sdt);
+      if (playing) {
+        this.jobs.update(sdt);
+        this.radio.update(sdt, !this.jobs.job);
+        this._tutUpdate();
+        const st = this.career.d.stats;
+        st.playTime += dt;
+        st.slewDeg += Math.abs(this.crane.slewVel) * sdt * 57.2958;
+        st.trolleyM += Math.abs(this.crane.trolleyVel) * sdt;
+        st.hoistM += Math.abs(this.crane.hoistVel) * sdt;
+        this._lmiAlarms(dt);
+        this.saveT -= dt;
+        if (this.saveT <= 0) { this.saveT = 25; this.save(); }
+      }
+      this.weather.update(sdt, this._camPos(), this._cloudTint());
+      this.vehicles.update(sdt, this._camPos());
+      const hz = this.hook.load && this.hook.mode === 'suspended' ? { x: this.hook.X.x, z: this.hook.X.z, bottom: this.hook.X.y - this.hook.load.dims.h / 2, radius: Math.max(this.hook.load.dims.w, this.hook.load.dims.d) / 2 } : null;
+      this.workers.update(sdt, hz, this.hornHeld ? 1 : 0);
+      this.city.update(sdt, this.env.night, this._camPos());
+      this.birds.update(sdt);
+      this.site.update(sdt, this.env.night, this.weather, this.time);
+    }
+    // lights
+    if (this.settings.autoLights && !this.manualLights) {
+      if (this.env.night > 0.5) this.crane.lightsOn = true;
+      else if (this.env.night < 0.3) this.crane.lightsOn = false;
+    }
+    this.crane.updateVisuals(dt, this.weather.speedAt(this.crane.jibY), this.env.night);
+    if (this.crane.ledBoost > 1) this.crane.spot.intensity *= this.crane.ledBoost;
+    this.crane.cab.extra.hookH = Math.max(0, this.hook.saddle.y);
+    this.crane.cab.extra.wind = this.weather.speedAt(this.crane.jibY);
+    this.crane.cab.setRain(this.weather.rain * (this.mode === 'cab' ? 1 : 0));
+    this._updateCameras(dt);
+    this.hook.render(this.crane, this._camPos());
+    const focus = this.mode === 'cab' ? this.hook.saddle.clone().lerp(new THREE.Vector3(0, 0, 0), 0.4) : this.orbit.target;
+    focus.y = 0;
+    this.env.update(this.hour, this.weather, focus, this.activeCam, dt);
+    if (this.city.skyline) this.city.setNightTint(_c.setRGB(1, 1, 1).lerp(_c2.set(0x1a2233), this.env.night * 0.85));
+    this.audio.update(dt, {
+      paused: !playing, slew: this.crane.slewVel / this.crane.model.slewMax, trolley: this.crane.trolleyVel / this.crane.model.trolleyMax,
+      hoist: this.crane.hoistVel / this.crane.model.hoistFast, load: this.hook.netKg / this.crane.model.maxLoad,
+      wind: this.weather.speedAt(this.mode === 'cab' ? this.crane.jibY : 20), rain: this.weather.rain, height: this.crane.jibY, inCab: this.mode === 'cab', night: this.env.night,
+    });
+    if (playing || this.state === 'paused') this.hud.update(dt, this);
+    this._perfAdapt(dt);
+    if (this.debug && this.params.get('render') === '0' && this.frameN % 30 !== 0) return;
+    this._render(dt);
+  }
+
+  _lmiAlarms(dt) {
+    const L = this.crane.lmi;
+    this._lmiBeep = (this._lmiBeep || 0) - dt;
+    if (L.ratio >= 1 && this.hook.netKg > 200) {
+      if (this._lmiBeep <= 0) { this._lmiBeep = 0.45; this.audio.beep('cut'); }
+    } else if (L.ratio >= 0.9 && this.hook.netKg > 200) {
+      if (this._lmiBeep <= 0) { this._lmiBeep = 0.8; this.audio.beep('warn'); }
+    }
+  }
+
+  _shiftReport(prevHour, h) {
+    if (!(prevHour < 17.5 && h >= 17.5) || this.state !== 'playing') return;
+    const st = this.career.d.stats, d0 = this.dayStart || { lifts: 0, pours: 0, earnings: 0, floors: 0 };
+    const lifts = st.lifts - d0.lifts, pours = st.pours - d0.pours, earned = st.earnings - d0.earnings, floors = st.floors - d0.floors;
+    if (lifts + pours > 0) {
+      this.hud.toast(`<div class="sub">END OF SHIFT · DAY ${this.day}</div><b>${lifts}</b> lifts · <b>${pours}</b> pours · <b>${floors}</b> floors<div class="sub">Earned ${this.settings.currency}${Math.round(earned).toLocaleString()} today</div>`, 'ok', 6);
+      this.radio.say(`That's the day shift done. ${lifts} lifts and ${pours} pours — good work. Night gang's on, keep going if you fancy it.`, { who: 'Site manager' });
+    }
+    this.dayStart = { lifts: st.lifts, pours: st.pours, earnings: st.earnings, floors: st.floors };
+  }
+
+  _advanceClock(dt) {
+    const S = this.settings;
+    let h = this.hour;
+    const prev = h;
+    if (S.timeMode === 'day') h = 12.5;
+    else if (S.timeMode === 'night') h = 23;
+    else if (S.timeMode === 'real') { const d = new Date(); h = d.getHours() + d.getMinutes() / 60; }
+    else {
+      h += (dt / (S.dayLength * 60)) * 24;
+      if (h >= 24) { h -= 24; this.day++; if (this.site) this.site.bumpSafetyDay(); }
+      this._shiftReport(prev, h);
+    }
+    this.hour = h;
+  }
+
+  _cloudTint() {
+    const n = this.env.night;
+    return _c.setRGB(1 - n * 0.78, 1 - n * 0.75, 1 - n * 0.68);
+  }
+
+  _camPos() {
+    return this.activeCam.getWorldPosition(_camP);
+  }
+
+  _updateCameras(dt) {
+    const crane = this.crane, cab = crane.cab;
+    const S = this.settings;
+    const lk = this.input.consumeLook();
+    const sens = 0.0042 * S.lookSens;
+    if (this.mode === 'cab' || this.state !== 'title') {
+      // cab head look
+      if (this.mode === 'cab') {
+        this.look.tYaw = clamp(this.look.tYaw - lk.dx * sens * (this.camera.fov / 62), -2.7, 2.7);
+        this.look.tPitch = clamp(this.look.tPitch - lk.dy * sens * (this.camera.fov / 62), -1.48, 0.8);
+      }
+      if (this.trackOn && this.input.lookIdle > 2.5 && this.mode === 'cab' && !this.tutorialHold) {
+        const target = (this.hook.load && this.hook.mode === 'suspended' ? this.hook.X : this.hook.saddle).clone();
+        const st = this.jobs.status;
+        if (st && st.target && this.jobs.job) {
+          // look between hook and target when close, to see both
+          const d = Math.hypot(target.x - st.target.x, target.z - st.target.z);
+          if (d < 25) target.lerp(new THREE.Vector3(st.target.x, st.targetY ?? target.y, st.target.z), 0.35);
+        }
+        const local = cab.group.worldToLocal(target).sub(EYE);
+        const yaw = Math.atan2(-local.x, -local.z);
+        const pitch = Math.atan2(local.y, Math.hypot(local.x, local.z));
+        this.look.tYaw = damp(this.look.tYaw, clamp(yaw, -2.7, 2.7), 1.6, dt);
+        this.look.tPitch = damp(this.look.tPitch, clamp(pitch, -1.48, 0.6), 1.6, dt);
+      }
+      this.look.yaw = damp(this.look.yaw, this.look.tYaw, 14, dt);
+      this.look.pitch = damp(this.look.pitch, this.look.tPitch, 14, dt);
+      cab.head.rotation.set(this.look.pitch, this.look.yaw, 0, 'YXZ');
+      const fov = clamp(S.fov * this.input.look.zoom, 16, 88);
+      if (Math.abs(this.camera.fov - fov) > 0.01) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
+      // cab sway / shake
+      const sway = S.cabSway ? 1 : 0;
+      const ws = this.weather.speedAt(crane.jibY);
+      const gust = this.weather.gust;
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 2.5);
+      const shake = this.cameraShake * 0.012;
+      cab.group.rotation.z = sway * (Math.sin(this.time * 0.9) * 0.0008 * ws * (1 + gust) + crane.slewVel * 0.05) + (Math.random() - 0.5) * shake;
+      cab.group.rotation.x = sway * (Math.sin(this.time * 0.63 + 1) * 0.0005 * ws - crane.trolleyVel * 0.002) + (Math.random() - 0.5) * shake;
+    }
+    // orbit camera
+    if (this.mode === 'orbit' || this.state === 'title') {
+      const o = this.orbit;
+      if (this.state === 'title') { o.yaw += dt * 0.035; o.pitch = 0.5; o.dist = Math.max(100, crane.jibY * 1.9 + 30); o.target.set(-12, crane.mastTopY * 0.45, 0); }
+      else {
+        o.yaw -= lk.dx * 0.005; o.pitch = clamp(o.pitch + lk.dy * 0.004, 0.22, 1.45);
+        o.dist = clamp(o.dist * Math.pow(this.input.look.zoom, 0.02 * 60 * dt), 15, 420);
+        const ht = this.hook.load ? this.hook.X : this.hook.saddle;
+        o.target.lerp(new THREE.Vector3(ht.x * 0.6, Math.max(8, ht.y * 0.6), ht.z * 0.6), 1 - Math.exp(-dt * 1.5));
+      }
+      this.orbitCam.position.set(o.target.x + Math.sin(o.yaw) * Math.cos(o.pitch) * o.dist, o.target.y + Math.sin(o.pitch) * o.dist, o.target.z + Math.cos(o.yaw) * Math.cos(o.pitch) * o.dist);
+      this.orbitCam.lookAt(o.target);
+    }
+    if (this.mode === 'orbit' && this.state !== 'title') this.input.look.zoom = lerp(this.input.look.zoom, 1, 1 - Math.exp(-dt * 3));
+    // hook camera: on the trolley looking down
+    const P = crane.pivotWorld(_v1);
+    this.hookCam.position.set(P.x, P.y - 0.35, P.z);
+    const jd = crane.jibDir(_v2);
+    this.hookCam.up.copy(jd);
+    this.hookCam.lookAt(P.x, P.y - 50, P.z);
+    const depth = Math.max(4, P.y - (this.hook.load ? this.hook.X.y - this.hook.load.dims.h / 2 : this.hook.saddle.y));
+    const want = clamp((2 * Math.atan(9 / depth) * 180) / Math.PI, 9, 70);
+    this.hookCam.fov = damp(this.hookCam.fov, this.mode === 'hook' ? want * 1.3 : want, 3, dt);
+    this.hookCam.aspect = this.mode === 'hook' ? innerWidth / innerHeight : 4 / 3;
+    this.hookCam.updateProjectionMatrix();
+    this.activeCam = this.state === 'title' ? this.orbitCam : this.mode === 'cab' ? this.camera : this.mode === 'orbit' ? this.orbitCam : this.hookCam;
+    this.hook.setVisible(true);
+  }
+
+  _render(dt) {
+    const r = this.renderer;
+    r.info.autoReset = false;
+    r.info.reset();
+    // shadows: update every frame on high, every 2nd frame on medium
+    if (this.q.shadows > 0) r.shadowMap.needsUpdate = this.q.shadows >= 2 || this.frameN % 2 === 0;
+    const playing = this.state === 'playing' || this.state === 'paused';
+    const showPip = playing && this.pipVisible && this.mode !== 'hook';
+    const cabMonitor = playing && this.mode === 'cab';
+    this.pipT -= dt;
+    if ((showPip || cabMonitor) && this.pipT <= 0) {
+      this.pipT = 1 / (showPip ? this.q.pipHz : 8);
+      for (const rp of this.hook.ropes) rp.visible = false;
+      this.crane.trolleyGroup.visible = false;
+      r.setRenderTarget(this.pipRT);
+      r.render(this.scene, this.hookCam);
+      r.setRenderTarget(null);
+      for (const rp of this.hook.ropes) rp.visible = true;
+      this.crane.trolleyGroup.visible = true;
+    }
+    r.render(this.scene, this.activeCam);
+    const rect = this.hud.pipRect(this.pipLarge);
+    this.pipRectNow = rect;
+    this.hud.placePip(rect, showPip);
+    if (showPip) {
+      const H = innerHeight;
+      this.pipQuad.position.set(rect.x + rect.w / 2, H - (rect.y + rect.h / 2), 0);
+      this.pipQuad.scale.set(rect.w, rect.h, 1);
+      r.autoClear = false;
+      r.clearDepth();
+      r.render(this.overlayScene, this.overlayCam);
+      r.autoClear = true;
+    }
+  }
+
+  _perfAdapt(dt) {
+    if (this.settings.quality !== 'auto' || this.state !== 'playing') return;
+    const p = this.perf;
+    if (this.fps < 38) { p.lowT += dt; p.highT = 0; } else if (this.fps > 56) { p.highT += dt; p.lowT = 0; } else { p.lowT = 0; p.highT = 0; }
+    if (p.lowT > 3 && this.pixelRatio > 0.7) {
+      p.lowT = 0;
+      this.pixelRatio = Math.max(0.7, this.pixelRatio - 0.15);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this._resize();
+      if (this.pixelRatio < 1 && this.env.shadowLevel > 0) this.env.setShadows(0);
+    } else if (p.highT > 6 && this.pixelRatio < this.maxPR) {
+      p.highT = 0;
+      this.pixelRatio = Math.min(this.maxPR, this.pixelRatio + 0.1);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this._resize();
+    }
+  }
+
+  _resize() {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setSize(w, h, false);
+    for (const c of [this.camera, this.orbitCam]) { c.aspect = w / h; c.updateProjectionMatrix(); }
+    this.overlayCam.left = 0; this.overlayCam.right = w; this.overlayCam.top = h; this.overlayCam.bottom = 0;
+    this.overlayCam.updateProjectionMatrix();
+  }
+}
+
+const _c = new THREE.Color(), _c2 = new THREE.Color();
+const _camP = new THREE.Vector3(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+function nextFrame() { return new Promise((r) => requestAnimationFrame(() => r())); }
