@@ -255,8 +255,16 @@ export class Menus {
     const c = this.g.career, st = c.d.stats, gr = c.grade;
     const badge = h('div', 'grade', `<div class="badge">${gr.index + 1}</div><div style="flex:1"><div class="gname">${gr.name}</div><div class="gsub">${c.d.xp.toLocaleString()} XP${gr.next ? ' · next grade at ' + gr.next.toLocaleString() : ' · top grade!'}</div><div class="xpbar"><div style="width:${Math.round(gr.frac * 100)}%"></div></div></div><div style="text-align:right"><div class="gname" style="color:var(--ok)">${fmtMoney(c.money)}</div><div class="gsub">bank balance</div></div>`);
     b.appendChild(badge);
-    // secret: tapping the career card opens the cheat menu
-    badge.addEventListener('click', () => { if (this.g.site && this.g.crane) new CheatMenu(this).open(); });
+    // secret: tap the career card five times in a row (each within ~1 s) to open the cheat menu.
+    // From the third tap a faint tick (and a buzz on Android) says it's counting; nothing shows on screen.
+    badge.addEventListener('click', () => {
+      const g = this.g, now = performance.now();
+      const t = this._cheatTaps || (this._cheatTaps = { n: 0, at: 0 });
+      t.n = now - t.at < 1100 ? t.n + 1 : 1;
+      t.at = now;
+      if (t.n >= 3 && t.n < 5) { g.audio.beep('notch'); g.input.haptic(12); }
+      if (t.n >= 5 && g.site && g.crane) { t.n = 0; new CheatMenu(this).open(); }
+    });
     const grid = h('div', 'stat-grid');
     const avg = st.rated ? (st.stars / st.rated).toFixed(2) : '—';
     const items = [
