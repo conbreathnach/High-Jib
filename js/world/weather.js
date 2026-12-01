@@ -65,15 +65,16 @@ export class Weather {
     // clouds
     this.clouds = [];
     const tex = cloudTexture();
-    for (let i = 0; i < 22; i++) {
+    const NC = opts.clouds || 22;
+    for (let i = 0; i < NC; i++) {
       const m = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0, depthWrite: false, fog: false, color: 0xffffff });
       const s = new THREE.Sprite(m);
       const a = this.rng.range(0, TAU), r = this.rng.range(200, 1800);
       s.position.set(Math.cos(a) * r, this.rng.range(380, 650), Math.sin(a) * r);
-      const sc = this.rng.range(280, 560);
+      const sc = this.rng.range(280, 560) * Math.sqrt(22 / NC);
       s.scale.set(sc, sc * 0.45, 1);
       s.userData.baseOp = this.rng.range(0.5, 0.95);
-      s.userData.thresh = i / 22;
+      s.userData.thresh = i / NC;
       s.renderOrder = -900;
       scene.add(s);
       this.clouds.push(s);
@@ -178,6 +179,7 @@ export class Weather {
       if (rr > 2000) { c.position.x *= -0.95; c.position.z *= -0.95; }
       const vis = clamp((this.cloud - c.userData.thresh * 0.9) * 3, 0, 1);
       c.material.opacity = vis * c.userData.baseOp * (0.75 + this.cloud * 0.25);
+      c.visible = c.material.opacity > 0.01; // invisible sprites still cost a blended quad
       if (nightColor) c.material.color.copy(nightColor);
     }
   }

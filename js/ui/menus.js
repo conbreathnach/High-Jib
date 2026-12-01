@@ -5,6 +5,8 @@ import { SITE_TYPES } from '../world/site.js';
 import { CRANE_MODELS } from '../crane/models.js';
 import { randomSeed } from '../core/rng.js';
 import { drawMap } from './map.js';
+import { drawHeightView, heightStatus } from './heightview.js';
+import { planHeight, jibYAt, hookMaxAt, HEIGHT } from '../crane/height.js';
 
 const $ = (id) => document.getElementById(id);
 const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
@@ -45,6 +47,7 @@ const SETTINGS_UI = [
   { key: 'dayLength', label: 'Day length', sub: 'Real minutes for a full 24 hours', type: 'seg', options: [[20, '20m'], [40, '40m'], [90, '90m'], [240, '4h']] },
   { key: 'weatherMode', label: 'Weather', type: 'seg', options: [['dynamic', 'Live'], ['clear', 'Clear'], ['overcast', 'Dull'], ['rain', 'Rain'], ['fog', 'Fog'], ['windy', 'Windy']] },
   { key: 'autoLights', label: 'Auto floodlights', sub: 'Jib and trolley lights switch on at dusk', type: 'toggle' },
+  { key: 'autoClimb', label: 'Auto-climb', sub: 'The crane climbs by itself as the building rises (set the height yourself in Menu → Site)', type: 'toggle' },
   { key: 'units', label: 'Units', type: 'seg', options: [['metric', 'Metric'], ['imperial', 'Imperial']] },
   { key: 'currency', label: 'Currency', type: 'seg', options: [['$', '$'], ['€', '€'], ['£', '£']] },
   { section: 'Data' },
@@ -63,7 +66,7 @@ const HELP = [
   ['Concrete pours', 'Pick up the skip, land it by the mixer so it can be filled, then hold it about a metre above the pour mark. The gang opens the gate. On slab pours the mark slowly moves — track it! Repeat for every skip.'],
   ['Wind', 'Watch the anemometer. Over 50 km/h the site warns you. Over 72 km/h at the jib you are winded off: land the load and wait it out.'],
   ['Safety', 'Never swing loads over people — sound the <b>HORN</b> first so they clear out. Don\'t side-pull (lift when you\'re not directly above). Collisions cost money and reset the site\'s safety board.'],
-  ['Climbing', 'As the building rises the crane needs more height. A wagon brings a mast section: land it on the climbing frame cantilever (slew to the frame side and trolley right in), then the climbing gang jacks the crane up.'],
+  ['Crane height', 'The crane starts only as tall as the work needs and climbs as the building rises. A wagon brings mast sections: land each one on the climbing frame cantilever (slew to the frame side and trolley right in), then the climbing gang jacks the crane up a section. Set your own height in <b>Menu → Site → Crane height</b>: raise it, or climb it down a section at a time (you then lift the spare section down to the yard).'],
   ['Keyboard', '<kbd>A</kbd>/<kbd>D</kbd> slew · <kbd>W</kbd>/<kbd>S</kbd> trolley · <kbd>R</kbd>/<kbd>F</kbd> hoist · hold <kbd>Shift</kbd> fine · <kbd>Space</kbd> horn · <kbd>C</kbd> view · <kbd>H</kbd> hook cam · <kbd>T</kbd> track · <kbd>Q</kbd>/<kbd>E</kbd> look · <kbd>X</kbd> e-stop · <kbd>Esc</kbd> menu. Gamepads work too.'],
 ];
 
@@ -157,6 +160,7 @@ export class Menus {
     const draw = () => drawMap(cv, g);
     draw();
     this._mapTimer = setInterval(() => { if (!this.isOpen || this.tab !== 'site') { clearInterval(this._mapTimer); return; } draw(); }, 500);
+    this._craneHeight(b);
     b.appendChild(h('h3', '', 'Buildings'));
     const grid = h('div', 'stat-grid');
     for (const bd of g.site.buildings) {
@@ -179,6 +183,71 @@ export class Menus {
     }
     row.appendChild(this._btn('Start a new site…', 'btn ghost small', () => this.newSiteDialog()));
     b.appendChild(row);
+  }
+
+  /** Crane height: side view, target stepper and auto-climb switch. */
+  _craneHeight(b) {
+    const g = this.g, c = g.crane;
+    b.appendChild(h('h3', '', 'Crane height'));
+    const box = h('div', 'ch-box');
+    const cv = h('canvas', 'ch-canvas');
+    cv.width = 720; cv.height = 340;
+    box.appendChild(cv);
+    const info = h('div', 'ch-info');
+    box.appendChild(info);
+    const ctl = h('div', 'ch-ctl');
+    const minus = this._btn('▼ Lower', 'btn ghost small', () => step(-1));
+    const val = h('div', 'ch-val');
+    const plus = this._btn('▲ Raise', 'btn small', () => step(1));
+    ctl.append(minus, val, plus);
+    box.appendChild(ctl);
+    const status = h('div', 'ch-status');
+    box.appendChild(status);
+    const row = h('div', 'set-row');
+    row.appendChild(h('div', 'lab', `Auto-climb<small>The crane climbs by itself as the building rises. Off: it only climbs when you raise it, or when it can't reach the work at all.</small>`));
+    const tg = h('button', 'toggle' + (g.settings.autoClimb !== false ? ' on' : ''));
+    tg.setAttribute('aria-label', 'Auto-climb');
+    tg.addEventListener('click', () => {
+      g.settings.autoClimb = g.settings.autoClimb === false;
+      tg.classList.toggle('on', g.settings.autoClimb);
+      saveSettings(g.settings);
+      render();
+    });
+    row.appendChild(tg);
+    box.appendChild(row);
+    b.appendChild(box);
+    const render = () => {
+      if (!g.crane || g.crane !== c) return;
+      const hp = planHeight(g, g.jobs.climbSession);
+      drawHeightView(cv, g, hp);
+      const M = c.model;
+      info.innerHTML = `Mast <b>${hp.n}</b> sections · jib <b>${Math.round(jibYAt(M, hp.n))} m</b> · hook reaches <b>${Math.round(hookMaxAt(M, hp.n))} m</b><br>` +
+        (hp.needs.active ? `Highest work <b>${Math.round(hp.needs.work)} m</b>${hp.needs.workName ? ' (' + hp.needs.workName + ')' : ''} · <b>${Math.round(hp.head)} m</b> of headroom` : 'No work under way — height only has to clear the roofs');
+      val.innerHTML = `<b>${hp.target}</b> sections<small>target · jib ${Math.round(jibYAt(M, hp.target))} m</small>`;
+      minus.disabled = hp.target <= hp.minN || !!c.climb;
+      plus.disabled = hp.target >= hp.max || !!c.climb;
+      status.textContent = heightStatus(g, hp) + (hp.target <= hp.minN && hp.n > HEIGHT.MIN_SECTIONS ? ` · lowest safe height now: ${hp.minN} sections` : '');
+    };
+    const step = (d) => {
+      const hp = planHeight(g, g.jobs.climbSession);
+      const t = hp.target + d;
+      if (d < 0 && t < hp.minN) { g.hud.toast("Can't go lower — the hook needs room over the work and the jib must clear the roofs", 'bad'); g.audio.beep('error'); return; }
+      if (t > hp.max) return;
+      // taking the height back down before a booked climb has really started: call the climb off
+      const j = g.jobs.job;
+      if (d < 0 && j && j.isClimb && j.reason === 'booked' && t <= c.sections) {
+        if (j.phase === 'waitDelivery' || j.phase === 'toPickup' || j.phase === 'slinging') g.jobs.cancel();
+        else g.hud.toast('That section is already on its way up — the climb will finish first', '');
+      }
+      g.craneTarget = t;
+      if (!g.jobs.job) g.jobs.cooldown = Math.min(g.jobs.cooldown, 1.5);
+      g.save();
+      g.audio.beep('ui');
+      render();
+    };
+    render();
+    if (this._chTimer) clearInterval(this._chTimer);
+    this._chTimer = setInterval(() => { if (!this.isOpen || this.tab !== 'site' || !cv.isConnected) { clearInterval(this._chTimer); this._chTimer = null; return; } render(); }, 500);
   }
 
   _career(b) {

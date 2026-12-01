@@ -151,8 +151,8 @@ export function buildCab(livery) {
   group.add(body);
 
   // ---- glazing
-  const glassMat = new THREE.MeshBasicMaterial({ color: 0xc4dbe6, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide, fog: false });
-  const dirtMat = new THREE.MeshBasicMaterial({ map: dirtGlassTexture(), transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  // tint + dust baked into one texture so the windows cost a single see-through layer
+  const dirtMat = new THREE.MeshBasicMaterial({ map: dirtGlassTexture(), transparent: true, opacity: 1, depthWrite: false, side: THREE.DoubleSide, fog: false });
   const rainMat = new THREE.MeshBasicMaterial({ map: rainGlassTexture(3), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false });
   const glassB = new GeoBuilder({ uv: true });
   const rainB = new GeoBuilder({ uv: true });
@@ -173,7 +173,9 @@ export function buildCab(livery) {
     pane(ZB - ZP - 0.06, HT - 1.05, sx * (W - 0.01), 1.0 + (HT - 1.0) / 2, (ZP + ZB) / 2, Math.PI / 2);
   }
   const glassGeo = glassB.build(), rainGeo = rainB.build();
-  const panes = [new THREE.Mesh(glassGeo, glassMat), new THREE.Mesh(glassGeo, dirtMat), new THREE.Mesh(rainGeo, rainMat)];
+  const panes = [new THREE.Mesh(glassGeo, dirtMat), new THREE.Mesh(rainGeo, rainMat)];
+  const rainPane = panes[1];
+  rainPane.visible = false;
   for (const m of panes) { m.renderOrder = 5; m.frustumCulled = false; group.add(m); }
   // sun visor (tinted)
   const visor = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.26), new THREE.MeshBasicMaterial({ color: 0x1a1d22, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
@@ -340,6 +342,8 @@ export function buildCab(livery) {
         wiper.rotation.z = damp(wiper.rotation.z, 1.35, 3, dt);
         rainMat.opacity = damp(rainMat.opacity, 0, 0.4, dt);
       }
+      // a fully clear rain layer would still cost a full-screen blend: skip it
+      rainPane.visible = rainMat.opacity > 0.004;
       // bobblehead physics (driven by crane accelerations)
       if (bobble.visible) {
         const b = state.bob;
@@ -353,9 +357,9 @@ export function buildCab(livery) {
       }
       state.prevSlewVel = crane.slewVel;
       state.prevTrolleyVel = crane.trolleyVel;
-      // screen refresh at ~5 Hz
+      // screen refresh at ~5 Hz (only when someone is in the cab to read it)
       state.lmiT -= dt;
-      if (state.lmiT <= 0) {
+      if (state.lmiT <= 0 && api.active !== false) {
         state.lmiT = 0.2;
         drawLMI(crane, api.extra);
       }

@@ -10,7 +10,7 @@ export const DEFAULT_SETTINGS = {
   volMaster: 0.85, volSfx: 0.9, volAmbient: 0.75, volVoice: 0.9, muted: false, voice: true, radioFx: true, chatter: true,
   guidance: 2, markers: true, dropMarker: true, units: 'metric', currency: null,
   dayLength: 40, timeMode: 'dynamic', weatherMode: 'dynamic', showFps: false, tutorialDone: false, autoLights: true,
-  airHorn: false,
+  airHorn: false, autoClimb: true,
 };
 
 export const GRADES = [

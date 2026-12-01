@@ -85,7 +85,17 @@ function orientationHint() {
 function registerSW() {
   if (!('serviceWorker' in navigator) || window.__HJ_DEFER_BOOT) return;
   if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // when an update takes over, restart once so the new version runs straight away (progress is saved first)
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    try { window.highJib && window.highJib.save(); } catch (e) { /* ignore */ }
+    location.reload();
+  });
+  // check for a new version on every launch (browsers otherwise only look now and then)
+  navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
 }
 
 // Embedded hosts can defer start-up (e.g. to restore saved state first) by setting __HJ_DEFER_BOOT.

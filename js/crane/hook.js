@@ -16,6 +16,8 @@ const _F = new THREE.Vector3(), _rel = new THREE.Vector3(), _w = new THREE.Vecto
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _m4 = new THREE.Matrix4();
 const _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
+const _vb = new THREE.Vector3(), _col = new THREE.Color();
+const _ptsPool = Array.from({ length: 12 }, () => new THREE.Vector3()), _pts = [];
 const _res = {};
 
 function kRope(len) { return Math.min(EA / Math.max(len, 1), K_CAP); }
@@ -91,7 +93,7 @@ export class Hook {
     this.ropes = [];
     for (let i = 0; i < 4; i++) {
       const r = new THREE.Mesh(ropeGeo, this.ropeMat);
-      r.castShadow = true;
+      r.castShadow = false;
       r.frustumCulled = false;
       scene.add(r);
       this.ropes.push(r);
@@ -101,7 +103,7 @@ export class Hook {
     link.scale(1, 1.5, 1);
     this.linkMesh = new THREE.InstancedMesh(link, new THREE.MeshLambertMaterial({ color: 0x3c3a36 }), 420);
     this.linkMesh.frustumCulled = false;
-    this.linkMesh.castShadow = true;
+    this.linkMesh.castShadow = false;
     this.linkMesh.count = 0;
     scene.add(this.linkMesh);
     // strap / wire segments + chain core lines
@@ -110,7 +112,7 @@ export class Hook {
     this.segMesh = new THREE.InstancedMesh(seg, new THREE.MeshLambertMaterial({ color: 0xffffff }), 64);
     this.segMesh.frustumCulled = false;
     this.segMesh.count = 0;
-    this.segMesh.castShadow = true;
+    this.segMesh.castShadow = false;
     scene.add(this.segMesh);
     // master link + leg hooks
     const ml = new THREE.TorusGeometry(0.075, 0.02, 6, 12);
@@ -358,7 +360,7 @@ export class Hook {
     const hx = (cs * load.dims.w + sn * load.dims.d) / 2;
     const hz = (sn * load.dims.w + cs * load.dims.d) / 2;
     const hy = load.dims.h / 2;
-    const vBefore = this.V.clone();
+    const vBefore = _vb.copy(this.V);
     const r = this.world.resolve(this.X.x, this.X.y, this.X.z, hx, hy, hz, this.prevMinY, load, _res);
     if (r.px || r.py || r.pz) {
       this.X.x += r.px; this.X.y += r.py; this.X.z += r.pz;
@@ -439,7 +441,7 @@ export class Hook {
       const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
       const len = Math.hypot(dx, dy, dz);
       const midDist = camPos ? Math.hypot((a.x + b.x) / 2 - camPos.x, (a.y + b.y) / 2 - camPos.y, (a.z + b.z) / 2 - camPos.z) : 20;
-      const rad = Math.max(0.016, midDist * 0.0011);
+      const rad = clamp(midDist * 0.00085, 0.016, 0.045);
       rope.position.copy(b);
       rope.scale.set(rad, len, rad);
       rope.quaternion.setFromUnitVectors(UP, _u.set(dx / len, dy / len, dz / len));
@@ -487,7 +489,7 @@ export class Hook {
     let links = 0, segs = 0, hooks = 0;
     const taut = this.mode === 'suspended' || this.slingsTaut;
     const camD = camPos ? camPos.distanceTo(saddle) : 20;
-    const col = new THREE.Color();
+    const col = _col;
     if (rig.kind === 'none' || legs.length === 0) {
       this.master.visible = false;
     } else {
@@ -504,13 +506,12 @@ export class Hook {
         if (!taut && rig.legLen > D) sag = Math.min(rig.legLen * 0.45, Math.sqrt((3 * D * (rig.legLen - D)) / 8) * 1.3);
         // sample curve
         const N = sag > 0.01 ? 8 : 1;
-        let prev = start.clone();
-        const pts = [prev];
-        for (let s = 1; s <= N; s++) {
+        const pts = _pts;
+        pts.length = N + 1;
+        for (let s = 0; s <= N; s++) {
           const t = s / N;
-          const p = new THREE.Vector3().lerpVectors(start, end, t);
+          const p = (pts[s] = _ptsPool[s]).lerpVectors(start, end, t);
           p.y -= sag * 4 * t * (1 - t);
-          pts.push(p);
         }
         if (rig.kind === 'chain') {
           // links along polyline

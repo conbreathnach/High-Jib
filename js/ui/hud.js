@@ -4,7 +4,7 @@ import { clamp, fmtMass, fmtDist, fmtDistShort, fmtMoney, fmtTime, fmtSpeedWind,
 import { WIND_STOP, WIND_WARN } from '../world/weather.js';
 
 const $ = (id) => document.getElementById(id);
-const _v = new THREE.Vector3();
+const _v = new THREE.Vector3(), _p = new THREE.Vector3(), _cp = new THREE.Vector3(), _cf = new THREE.Vector3(), _cd = new THREE.Vector3();
 
 export class HUD {
   constructor() {
@@ -106,6 +106,11 @@ export class HUD {
   /** Rect (css px) for the picture-in-picture hook camera. */
   pipRect(large) {
     const W = window.innerWidth, H = window.innerHeight;
+    // layout reads are costly on phones: re-measure only on change or every 30 frames
+    this._pipCheck = (this._pipCheck || 0) - 1;
+    const c = this._pipCache;
+    if (c && c.W === W && c.H === H && c.large === large && this._pipCheck > 0) return c.rect;
+    this._pipCheck = 30;
     const portrait = H > W;
     let w, h, x, y;
     if (portrait) {
@@ -117,13 +122,18 @@ export class HUD {
       x = 8 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sl')) || 0);
       y = top;
     }
-    return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+    const rect = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+    this._pipCache = { W, H, large, rect };
+    return rect;
   }
 
   placePip(rect, visible) {
     const p = this.el.pip;
-    p.classList.toggle('hidden', !visible);
+    if (this._pipVis !== visible) { this._pipVis = visible; p.classList.toggle('hidden', !visible); }
     if (!visible) return;
+    const k = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h;
+    if (k === this._pipKey) return;
+    this._pipKey = k;
     p.style.left = rect.x + 'px'; p.style.top = rect.y + 'px';
     p.style.width = rect.w + 'px'; p.style.height = rect.h + 'px';
   }
@@ -155,9 +165,10 @@ export class HUD {
       const L = crane.lmi;
       this.set('ll', this.el.lmiLoad, fmtMass(L.load, 2));
       this.set('lm', this.el.lmiMax, fmtMass(L.cap, 1));
-      const pct = clamp(L.ratio / 1.1, 0, 1) * 100;
-      this.el.lmiFill.style.width = pct.toFixed(1) + '%';
-      this.el.lmiFill.className = L.ratio >= 1 ? 'over' : L.ratio >= 0.9 ? 'warn' : '';
+      const pct = (clamp(L.ratio / 1.1, 0, 1) * 100).toFixed(1) + '%';
+      if (this.cache.lmiW !== pct) { this.cache.lmiW = pct; this.el.lmiFill.style.width = pct; }
+      const cls = L.ratio >= 1 ? 'over' : L.ratio >= 0.9 ? 'warn' : '';
+      if (this.cache.lmiC !== cls) { this.cache.lmiC = cls; this.el.lmiFill.className = cls; }
       this.el.lmi.classList.toggle('alarm', L.ratio >= 1);
       this.set('lr', this.el.lmiRad, fmtDist(crane.trolley, 1));
       this.set('lh', this.el.lmiHook, fmtDist(Math.max(0, hook.saddle.y), 1));
@@ -169,7 +180,8 @@ export class HUD {
         const load = hook.load;
         const bottom = load && hook.mode === 'suspended' ? hook.X.y - load.dims.h / 2 : hook.saddle.y - 0.2;
         const clear = bottom - hook.groundY;
-        this.el.pipInfo.innerHTML = `<span>▼ ${fmtDistShort(Math.max(0, clear))}</span><span>${hook.mode === 'suspended' ? 'SWAY ' + (hook.sway || 0).toFixed(1) + '°' : hook.mode === 'resting' ? (hook.slingSlack ? 'SLACK' : 'TAUT') : 'FREE'}</span>`;
+        const html = `<span>▼ ${fmtDistShort(Math.max(0, clear))}</span><span>${hook.mode === 'suspended' ? 'SWAY ' + (hook.sway || 0).toFixed(1) + '°' : hook.mode === 'resting' ? (hook.slingSlack ? 'SLACK' : 'TAUT') : 'FREE'}</span>`;
+        if (this.cache.pipInfo !== html) { this.cache.pipInfo = html; this.el.pipInfo.innerHTML = html; }
       }
       if (g.settings.showFps) {
         this.el.fps.classList.remove('hidden');
@@ -179,29 +191,45 @@ export class HUD {
     this._updateArrow(g);
   }
 
+  _showArrow(on) {
+    if (this._arrowOn === on) return;
+    this._arrowOn = on;
+    this.el.arrow.classList.toggle('hidden', !on);
+  }
+
+  _pipDot(x, y) {
+    const pt = this.el.pipTarget;
+    if (x === null) { if (this._dotKey !== 'off') { this._dotKey = 'off'; pt.style.display = 'none'; } return; }
+    const k = Math.round(x) + ',' + Math.round(y);
+    if (k === this._dotKey) return;
+    if (this._dotKey === 'off' || this._dotKey === undefined) pt.style.display = 'block';
+    this._dotKey = k;
+    pt.style.left = Math.round(x) + 'px';
+    pt.style.top = Math.round(y) + 'px';
+  }
+
   _updateArrow(g) {
     const st = this.lastStatus;
     const a = this.el.arrow;
-    if (!g.jobs.job || !st || !st.target || g.mode !== 'cab' || !g.settings.markers) { a.classList.add('hidden'); this.el.pipTarget.style.display = 'none'; return; }
+    if (!g.jobs.job || !st || !st.target || g.mode !== 'cab' || !g.settings.markers) { this._showArrow(false); this._pipDot(null); return; }
     const cam = g.camera;
     _v.set(st.target.x, (st.targetY ?? st.target.y ?? 0) + 0.5, st.target.z);
-    const p = _v.clone().project(cam);
-    const behind = (() => { const d = _v.clone().sub(cam.getWorldPosition(new THREE.Vector3())); const f = new THREE.Vector3(); cam.getWorldDirection(f); return d.dot(f) < 0; })();
+    const p = _p.copy(_v).project(cam);
+    cam.getWorldPosition(_cp);
+    cam.getWorldDirection(_cf);
+    const behind = _cd.copy(_v).sub(_cp).dot(_cf) < 0;
     const W = window.innerWidth, H = window.innerHeight;
     let x = (p.x * 0.5 + 0.5) * W, y = (-p.y * 0.5 + 0.5) * H;
     const on = !behind && x > 30 && x < W - 30 && y > 60 && y < H - 30;
     // pip target dot
     if (g.pipVisible && g.hookCam) {
-      const q = _v.clone().project(g.hookCam);
+      const q = _p.copy(_v).project(g.hookCam);
       const r = g.pipRectNow;
-      if (r && Math.abs(q.x) < 1 && Math.abs(q.y) < 1 && q.z < 1) {
-        this.el.pipTarget.style.display = 'block';
-        this.el.pipTarget.style.left = ((q.x * 0.5 + 0.5) * r.w) + 'px';
-        this.el.pipTarget.style.top = ((-q.y * 0.5 + 0.5) * r.h) + 'px';
-      } else this.el.pipTarget.style.display = 'none';
-    }
-    if (on) { a.classList.add('hidden'); return; }
-    a.classList.remove('hidden');
+      if (r && Math.abs(q.x) < 1 && Math.abs(q.y) < 1 && q.z < 1) this._pipDot((q.x * 0.5 + 0.5) * r.w, (-q.y * 0.5 + 0.5) * r.h);
+      else this._pipDot(null);
+    } else this._pipDot(null);
+    if (on) { this._showArrow(false); return; }
+    this._showArrow(true);
     let dx = x - W / 2, dy = y - H / 2;
     if (behind) { dx = -dx; dy = -dy; if (Math.abs(dy) < 1) dy = 1; }
     const ang = Math.atan2(dy, dx);
@@ -209,8 +237,11 @@ export class HUD {
     const sx = (W / 2 - m) / Math.max(1e-3, Math.abs(Math.cos(ang))), sy = (H / 2 - m) / Math.max(1e-3, Math.abs(Math.sin(ang)));
     const s = Math.min(sx, sy);
     const ax = W / 2 + Math.cos(ang) * s, ay = H / 2 + Math.sin(ang) * s;
-    a.style.transform = `translate(${ax}px, ${ay}px)`;
-    a.firstElementChild.style.transform = `rotate(${ang + Math.PI / 2}rad)`;
-    this.el.arrowTxt.textContent = st.horiz != null ? fmtDistShort(st.horiz) : '';
+    const tr = `translate(${Math.round(ax)}px, ${Math.round(ay)}px)`;
+    if (tr !== this._arrowTr) { this._arrowTr = tr; a.style.transform = tr; }
+    const rot = `rotate(${(ang + Math.PI / 2).toFixed(2)}rad)`;
+    if (rot !== this._arrowRot) { this._arrowRot = rot; a.firstElementChild.style.transform = rot; }
+    const txt = st.horiz != null ? fmtDistShort(st.horiz) : '';
+    if (txt !== this._arrowTxt) { this._arrowTxt = txt; this.el.arrowTxt.textContent = txt; }
   }
 }

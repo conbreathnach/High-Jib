@@ -19,6 +19,9 @@ const KEYS = [
 const OVERCAST = { top: 0x7d8896, hor: 0xaab2bb, ground: 0x4c4f52, hemiSky: 0xa7b0bb, hemiGround: 0x5a5a56 };
 
 const _ca = new THREE.Color(), _cb = new THREE.Color(), _cc = new THREE.Color();
+// a camera (not a plain Object3D) so lookAt uses the same -Z convention as the shadow camera
+const _ld = new THREE.Vector3(), _md = new THREE.Vector3();
+const _fc = new THREE.Vector3(), _fs = new THREE.Vector3(), _fp = new THREE.Vector3(), _fm = new THREE.Matrix4(), _fo = new THREE.OrthographicCamera();
 function mixHex(out, a, b, t) { _ca.set(a); _cb.set(b); return out.copy(_ca).lerp(_cb, t); }
 
 export class Environment {
@@ -101,14 +104,58 @@ export class Environment {
     s.castShadow = level > 0;
     const size = level >= 2 ? 2048 : 1024;
     s.shadow.mapSize.set(size, size);
-    const ext = level >= 2 ? 80 : 70;
-    s.shadow.camera.left = -ext; s.shadow.camera.right = ext;
-    s.shadow.camera.top = ext; s.shadow.camera.bottom = -ext;
-    s.shadow.camera.near = 10; s.shadow.camera.far = 600;
-    s.shadow.bias = -0.0006;
-    s.shadow.normalBias = 0.03;
     if (s.shadow.map) { s.shadow.map.dispose(); s.shadow.map = null; }
-    s.shadow.camera.updateProjectionMatrix();
+    this._fitDir = null; // force a refit
+  }
+
+  /** World-space box the shadow map must cover (site, buildings, crane). */
+  setShadowBounds(box) {
+    this.shadowBox = box.clone();
+    this._fitDir = null;
+  }
+
+  /**
+   * Fit the sun's orthographic shadow camera tightly around the shadow box, as seen from the light.
+   * Only refits when the light direction has moved a little, so shadows stay rock steady in between.
+   */
+  _fitShadow(lightDir) {
+    const box = this.shadowBox;
+    if (!box) return;
+    if (this._fitDir && this._fitDir.angleTo(lightDir) < 0.004) return;
+    this._fitDir = lightDir.clone();
+    this.shadowDirty = true;
+    const s = this.sun, cam = s.shadow.camera;
+    const center = box.getCenter(_fc);
+    const radius = box.getSize(_fs).length() / 2;
+    s.target.position.copy(center);
+    s.position.copy(center).addScaledVector(lightDir, radius + 40);
+    s.updateMatrixWorld();
+    s.target.updateMatrixWorld();
+    // replicate DirectionalLightShadow.updateMatrices to know the light's view space
+    _fo.position.copy(s.position);
+    _fo.up.set(0, 1, 0);
+    _fo.lookAt(center);
+    _fo.updateMatrixWorld();
+    _fm.copy(_fo.matrixWorld).invert();
+    let minX = 1e9, minY = 1e9, minZ = 1e9, maxX = -1e9, maxY = -1e9, maxZ = -1e9;
+    for (let i = 0; i < 8; i++) {
+      _fp.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(_fm);
+      minX = Math.min(minX, _fp.x); maxX = Math.max(maxX, _fp.x);
+      minY = Math.min(minY, _fp.y); maxY = Math.max(maxY, _fp.y);
+      minZ = Math.min(minZ, _fp.z); maxZ = Math.max(maxZ, _fp.z);
+    }
+    const size = s.shadow.mapSize.x;
+    const m = 2;
+    const texel = Math.max(maxX - minX, maxY - minY) / size;
+    const snap = (v) => Math.round(v / texel) * texel;
+    cam.left = snap(minX - m); cam.right = snap(maxX + m);
+    cam.bottom = snap(minY - m); cam.top = snap(maxY + m);
+    cam.near = Math.max(0.5, -maxZ - 5);
+    cam.far = -minZ + radius * 2 + 80; // reach the ground behind tall casters (long evening shadows)
+    cam.updateProjectionMatrix();
+    s.shadow.normalBias = texel * 0.9;
+    s.shadow.bias = -0.00012;
+    this.shadowTexel = texel;
   }
 
   /** hour: 0-24; weather: {cloud, rain, fog}; focus: Vector3 to centre shadows on. */
@@ -141,8 +188,7 @@ export class Environment {
     mixHex(u.sunColor.value, a.sun, b.sun, t);
     u.sunVis.value = (1 - oc) * dayness;
     // sun / moon direction for the light
-    const moonDir = _cc; // reuse temp not needed for vector
-    const lightDir = this.sunDir.y > -0.05 ? this.sunDir : new THREE.Vector3(-this.sunDir.x, Math.max(0.35, -this.sunDir.y), -this.sunDir.z).normalize();
+    const lightDir = this.sunDir.y > -0.05 ? this.sunDir : _ld.set(-this.sunDir.x, Math.max(0.35, -this.sunDir.y), -this.sunDir.z).normalize();
     u.sunDir.value.copy(this.sunDir);
 
     mixHex(this.sun.color, a.sun, b.sun, t);
@@ -167,18 +213,25 @@ export class Environment {
       this.stars.position.copy(camera.position);
       this.stars.scale.setScalar(Math.min(camera.far * 0.85, 2800) / 90);
       this.stars.material.opacity = this.night * (1 - oc) * 0.9;
-      const md = new THREE.Vector3(-this.sunDir.x, Math.abs(this.sunDir.y) * 0.8 + 0.25, -this.sunDir.z).normalize();
+      this.stars.visible = this.stars.material.opacity > 0.01;
+      const md = _md.set(-this.sunDir.x, Math.abs(this.sunDir.y) * 0.8 + 0.25, -this.sunDir.z).normalize();
       this.moon.position.copy(camera.position).addScaledVector(md, Math.min(camera.far * 0.8, 2600));
       this.moon.lookAt(camera.position);
       this.moon.scale.setScalar(Math.min(camera.far * 0.8, 2600) / 90);
       this.moon.material.opacity = this.night * (1 - oc * 0.9);
+      this.moon.visible = this.moon.material.opacity > 0.01;
     }
-    // shadow camera centred on focus
-    const f = focus || new THREE.Vector3();
-    this.sun.target.position.copy(f);
-    this.sun.position.copy(f).addScaledVector(lightDir, 300);
-    this.sun.castShadow = this.shadowLevel > 0 && this.sunDir.y > 0.04 && oc < 0.92;
-    this.sun.shadow.intensity = clamp(1 - oc * 0.9, 0.15, 1);
+    // shadows: stable camera fitted to the site; fade strength rather than toggling castShadow
+    // (toggling forces every material to recompile, which hitches)
+    if (this.shadowBox) this._fitShadow(lightDir);
+    else {
+      const f = focus || _md.set(0, 0, 0);
+      this.sun.target.position.copy(f);
+      this.sun.position.copy(f).addScaledVector(lightDir, 300);
+    }
+    const sunUp = smoothstep(0.02, 0.12, this.sunDir.y);
+    this.shadowStrength = this.shadowLevel > 0 ? clamp((1 - oc * 0.95) * sunUp, 0, 1) : 0;
+    this.sun.shadow.intensity = this.shadowStrength * 0.92;
   }
 
   lightning() { this.flash = 1; }

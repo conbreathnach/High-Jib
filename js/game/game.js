@@ -18,6 +18,7 @@ import { Crane, JB } from '../crane/crane.js';
 import { CRANE_MODELS, LIVERIES } from '../crane/models.js';
 import { Hook } from '../crane/hook.js';
 import { EYE } from '../crane/cab.js';
+import { HEIGHT, heightNeeds, sectionsFor } from '../crane/height.js';
 import { Jobs } from './jobs.js';
 import { Radio } from './radio.js';
 import { Autopilot } from './autopilot.js';
@@ -27,10 +28,20 @@ import { Menus } from '../ui/menus.js';
 
 const STEP = 1 / 120;
 const QUALITY = {
-  low: { pr: 1.0, shadows: 0, pip: [256, 192], pipHz: 15, city: 520, aa: false },
-  medium: { pr: 1.5, shadows: 1, pip: [320, 240], pipHz: 30, city: 720, aa: true },
-  high: { pr: 2.0, shadows: 2, pip: [400, 300], pipHz: 60, city: 900, aa: true },
+  low: { pr: 0.85, shadows: 0, pip: [224, 168], pipHz: 12, city: 480, aa: false, traffic: 60 },
+  medium: { pr: 1.0, shadows: 1, pip: [256, 192], pipHz: 20, city: 640, aa: false, traffic: 110 },
+  high: { pr: 1.5, shadows: 2, pip: [320, 240], pipHz: 30, city: 850, aa: true, traffic: 170 },
 };
+// auto-quality ladder: each step trades a little more image quality for speed
+const PERF_STEPS = [
+  { prMul: 1.0, pipHz: null, shadows: null },
+  { prMul: 1.0, pipHz: 10, shadows: null },
+  { prMul: 0.86, pipHz: 10, shadows: 1 },
+  { prMul: 0.86, pipHz: 8, shadows: 0 },
+  { prMul: 0.76, pipHz: 8, shadows: 0 },
+  { prMul: 0.68, pipHz: 6, shadows: 0 },
+  { prMul: 0.6, pipHz: 5, shadows: 0 },
+];
 
 const TUTORIAL = [
   { text: 'Welcome to the cab — <b>50 metres up</b>. You run this tower crane. The <b>banksman</b> on the ground talks you through every lift on the radio (top left).', next: true },
@@ -83,7 +94,7 @@ export class Game {
     this.orbitCam.layers.enable(1);
     this.activeCam = this.orbitCam;
     this.env = new Environment(this.scene, this.renderer, { shadows: this.q.shadows });
-    this.weather = new Weather(this.scene, 1, { mode: this.settings.weatherMode === 'dynamic' ? 'dynamic' : 'fixed', preset: this.settings.weatherMode === 'dynamic' ? undefined : this.settings.weatherMode });
+    this.weather = new Weather(this.scene, 1, { mode: this.settings.weatherMode === 'dynamic' ? 'dynamic' : 'fixed', preset: this.settings.weatherMode === 'dynamic' ? undefined : this.settings.weatherMode, clouds: this.qName === 'high' ? 22 : this.qName === 'medium' ? 15 : 10 });
     this.weather.onLightning = (d) => { this.env.lightning(); this.audio.thunder(d); };
     this.hud = new HUD();
     this.audio = new AudioEngine(this.settings);
@@ -124,12 +135,27 @@ export class Game {
   }
 
   _guessQuality() {
-    const dpr = window.devicePixelRatio || 1;
+    if (this._guessed) return this._guessed;
     const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
     const cores = navigator.hardwareConcurrency || 4;
-    if (mobile && cores <= 4) return 'low';
-    if (mobile) return 'medium';
-    return dpr > 1.5 ? 'medium' : 'high';
+    let gpu = '';
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      const lose = gl && gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch (e) { /* ignore */ }
+    const strong = /RTX|GTX 1[06-9]|GTX 9[78]|Radeon RX|Radeon Pro|Apple M[1-9]/i.test(gpu);
+    const weak = /Intel|UHD|Iris|HD Graphics|Mali|Adreno [1-5]|PowerVR|SwiftShader|llvmpipe|Microsoft Basic/i.test(gpu);
+    let q = 'medium';
+    const mem = navigator.deviceMemory || 4;
+    if (mobile) q = cores <= 2 || mem <= 2 || /Mali-[GT][0-7]\d|Adreno \(TM\) [1-5]\d\d|PowerVR/i.test(gpu) ? 'low' : 'medium';
+    else if (strong && !weak) q = 'high';
+    else if (weak) q = 'medium';
+    this._guessed = q;
+    this.gpuName = gpu;
+    return q;
   }
 
   _initPip() {
@@ -172,24 +198,24 @@ export class Game {
     this.rng = new RNG(seed + ':game:' + (saved ? saved.jobsDone || 0 : 0) + ':' + Date.now() % 1000);
     this.world = new CollisionWorld(8);
     this.site = new Site(this.scene, this.world, { seed, type, reachMax: model.jib - 2, state: saved?.site, daysWithoutAccident: saved?.site?.daysWithoutAccident });
-    this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city });
-    // crane height
-    const climbing = type === 'tower' || type === 'hotel';
-    let sections;
-    if (saved?.crane?.sections) sections = saved.crane.sections;
-    else {
-      const H = model.sectionH;
-      if (climbing) {
-        const now = Math.max(...this.site.buildings.map((b) => b.workY));
-        sections = Math.ceil((now + 32 - 1.12 - 0.2) / H);
-      } else {
-        const fin = Math.max(...this.site.buildings.map((b) => b.slabY(b.floors) + (b.roofType === 'pitched' ? 7 : 3)));
-        sections = Math.ceil((fin + 15 - 1.12 - 0.2) / H);
+    // neighbouring blocks under the jib's swing are kept low-rise, so the crane can start small
+    this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city, traffic: this.q.traffic, craneR: model.jib + 4 });
+    // crane height: only as tall as the work needs right now; it climbs as the buildings rise
+    const needs = heightNeeds(this.site, this.city);
+    const minNow = sectionsFor(model, needs, HEIGHT.START_HEAD);
+    let sections = minNow, rope = saved?.crane?.rope ?? 22;
+    if (saved?.crane?.sections) {
+      sections = saved.crane.sections;
+      // saves from before height planning had cranes erected to the final height: trim them down
+      if (!saved.crane.hv && sections > minNow) {
+        rope = Math.max(3, rope - (sections - minNow) * model.sectionH);
+        sections = minNow;
       }
-      sections = clamp(sections, 7, 40);
     }
-    this.crane = new Crane(this.scene, model, livery, { sections, slew: saved?.crane?.slew ?? 0.6, trolley: saved?.crane?.trolley ?? 20, rope: saved?.crane?.rope ?? 22 });
-    this.crane.setClimbFrameVisible(climbing);
+    sections = clamp(sections, HEIGHT.MIN_SECTIONS, HEIGHT.MAX_SECTIONS);
+    this.crane = new Crane(this.scene, model, livery, { sections, slew: saved?.crane?.slew ?? 0.6, trolley: saved?.crane?.trolley ?? 20, rope: Math.min(rope, sections * model.sectionH) });
+    this.craneTarget = saved?.crane?.hv ? (saved.crane.target ?? sections) : sections;
+    this.crane.setClimbFrameVisible(true);
     this.crane.cab.setLoadChart(model);
     this.crane.cab.head.add(this.camera);
     this.crane.cab.setHookCamTexture(this.pipRT.texture);
@@ -218,6 +244,7 @@ export class Game {
     this.weather.rng = new RNG(seed + ':wx');
     if (saved?.weather && this.settings.weatherMode === 'dynamic') this.weather.setPreset(saved.weather, true);
     this.ties = null;
+    this.updateShadowBounds();
     this.siteCompleteShown = this.site.buildings.every((x) => x.done && x.facade >= x.floors);
     this._updateTies();
     this.applyUpgrades();
@@ -225,6 +252,9 @@ export class Game {
     this.hud.jobChanged(null);
     this.orbit.target.set(0, this.crane.mastTopY * 0.4, 0);
     this.env.northOffset = (hashString(seed) % 628) / 100;
+    this._nightOn = undefined;
+    this._nightLights(false);
+    setTimeout(() => this._warmNightShaders(), 1500);
     if (!saved) { c.stats.sites = c.stats.sites || 0; }
   }
 
@@ -243,6 +273,17 @@ export class Game {
     this.site = null;
   }
 
+  /** Shadow map covers the site, its buildings and the whole crane (re-fitted as things grow). */
+  updateShadowBounds() {
+    const r = this.site.rect, c = this.crane;
+    let top = c.jibY + 12;
+    for (const b of this.site.buildings) top = Math.max(top, b.heightNow + 6);
+    const reach = c.model.jib + 4, cj = c.model.counterJib + 4;
+    const ext = Math.max(reach, cj);
+    const box = new THREE.Box3(new THREE.Vector3(Math.min(r.x0, -ext) - 6, -0.5, Math.min(r.z0, -ext) - 6), new THREE.Vector3(Math.max(r.x1, ext) + 6, top, Math.max(r.z1, ext) + 6));
+    this.env.setShadowBounds(box);
+  }
+
   _craneColliders() {
     const c = this.crane, w = c.model.mastW / 2 + 0.05;
     if (this.mastCollider) this.world.remove(this.mastCollider);
@@ -258,8 +299,14 @@ export class Game {
     // mast ties to the main building for tall climbing cranes
     if (this.ties) { this.scene.remove(this.ties); this.ties.traverse((o) => o.geometry && o.geometry.dispose()); this.ties = null; }
     const c = this.crane;
-    if (!c.climbFrame.visible) return;
-    const b = this.site.buildings[0];
+    // tie the mast to the nearest building face, if one is close enough for tie bars
+    let b = null, nd = 1e9;
+    for (const x of this.site.buildings) {
+      if (!x.started && !x.done) continue;
+      const d = Math.hypot(clamp(0, x.rect.x0, x.rect.x1), clamp(0, x.rect.z0, x.rect.z1));
+      if (d < nd) { nd = d; b = x; }
+    }
+    if (!b || nd > 14) return;
     const g = new GeoBuilder();
     const w = c.model.mastW / 2 + 0.2;
     const near = { x: clamp(0, b.rect.x0, b.rect.x1), z: clamp(0, b.rect.z0, b.rect.z1) };
@@ -415,6 +462,7 @@ export class Game {
       this.renderer.setPixelRatio(this.pixelRatio);
       this.env.setShadows(this.q.shadows);
       this.pipRT.setSize(this.q.pip[0], this.q.pip[1]);
+      this.perf = { lowT: 0, highT: 0, level: 0 };
       this._resize();
     }
     if (key === 'weatherMode') {
@@ -448,7 +496,7 @@ export class Game {
     const t = this.tutorial;
     const step = TUTORIAL[t.i];
     document.getElementById('tutorial').classList.remove('hidden');
-    document.getElementById('tutText').innerHTML = step.text;
+    document.getElementById('tutText').innerHTML = step.text.replace('50 metres up', `${Math.round(this.crane.jibY)} metres up`);
     const nb = document.getElementById('tutNext');
     nb.classList.toggle('hidden', !step.next);
     nb.textContent = step.final ? 'Let\'s go' : 'Next';
@@ -487,13 +535,23 @@ export class Game {
     this.career.save();
     this.save();
   }
-  onCraneClimbed() {
+  onCraneClimbed(dir = 1) {
+    // an automatic or forced climb raises the target too, so it never drifts back down by itself
+    if (dir > 0 && (this.craneTarget == null || this.craneTarget < this.crane.sections)) this.craneTarget = this.crane.sections;
     this._craneColliders();
+    this.updateShadowBounds();
     this._updateTies();
-    this.hud.big('CRANE CLIMBED', 'ok', 2.5);
+    this.hud.big(dir > 0 ? 'CRANE CLIMBED' : 'CRANE LOWERED', 'ok', 2.5);
+    this.hud.toast(`Mast: <b>${this.crane.sections}</b> sections · jib at <b>${Math.round(this.crane.jibY)} m</b>`, 'ok', 3);
+    if (!this.settings.heightTip) {
+      this.settings.heightTip = true;
+      saveSettings(this.settings);
+      setTimeout(() => this.hud.toast('Tip: set the crane height yourself in <b>Menu → Site → Crane height</b>', '', 6), 3500);
+    }
     this.save();
   }
   _floorComplete(b) {
+    this.updateShadowBounds();
     this.career.d.stats.floors++;
     this.career.unlock('floor');
     if (this.career.d.stats.floors >= 50) this.career.unlock('floors50');
@@ -536,8 +594,8 @@ export class Game {
       else if (o && o.state !== 'truck' && o.state !== 'onTruck') loads.push({ t: hl.typeId, x: o.x, y: o.y, z: o.z, yaw: o.yaw, m: hl.mass, s: o.state, b: hl.building ? hl.building.id : 0, v: 0, o: hl.opt });
     }
     const data = {
-      v: 1, seed: this.seed, type: this.site.type, hour: this.hour, day: this.day, jobsDone: this.jobsDone, weather: this.weather.preset,
-      crane: { model: c.model.id, livery: c.livery.id, sections: c.sections, slew: c.slew, trolley: c.trolley, rope: c.rope },
+      v: 2, seed: this.seed, type: this.site.type, hour: this.hour, day: this.day, jobsDone: this.jobsDone, weather: this.weather.preset,
+      crane: { model: c.model.id, livery: c.livery.id, sections: c.sections, slew: c.slew, trolley: c.trolley, rope: c.rope, target: this.craneTarget, hv: 2 },
       site: { buildings: this.site.buildings.map((b) => b.serialize()), loads, daysWithoutAccident: this.site.daysWithoutAccident },
     };
     saveSite(data);
@@ -621,14 +679,17 @@ export class Game {
       if (this.env.night > 0.5) this.crane.lightsOn = true;
       else if (this.env.night < 0.3) this.crane.lightsOn = false;
     }
+    this.crane.cab.active = this.mode === 'cab' && (playing || this.state === 'paused');
     this.crane.updateVisuals(dt, this.weather.speedAt(this.crane.jibY), this.env.night);
+    this._nightLights(this.env.night > 0.3 || this.crane.lightsOn);
     if (this.crane.ledBoost > 1) this.crane.spot.intensity *= this.crane.ledBoost;
     this.crane.cab.extra.hookH = Math.max(0, this.hook.saddle.y);
     this.crane.cab.extra.wind = this.weather.speedAt(this.crane.jibY);
     this.crane.cab.setRain(this.weather.rain * (this.mode === 'cab' ? 1 : 0));
     this._updateCameras(dt);
     this.hook.render(this.crane, this._camPos());
-    const focus = this.mode === 'cab' ? this.hook.saddle.clone().lerp(new THREE.Vector3(0, 0, 0), 0.4) : this.orbit.target;
+    // (copy, never alias orbit.target: zeroing its height here used to drag the orbit view down)
+    const focus = this.mode === 'cab' ? _focus.copy(this.hook.saddle).multiplyScalar(0.6) : _focus.copy(this.orbit.target);
     focus.y = 0;
     this.env.update(this.hour, this.weather, focus, this.activeCam, dt);
     if (this.city.skyline) this.city.setNightTint(_c.setRGB(1, 1, 1).lerp(_c2.set(0x1a2233), this.env.night * 0.85));
@@ -641,6 +702,34 @@ export class Game {
     this._perfAdapt(dt);
     if (this.debug && this.params.get('render') === '0' && this.frameN % 30 !== 0) return;
     this._render(dt);
+  }
+
+  /** Spot/flood/cab lights only exist in the scene after dark (or with the crane lights on). */
+  _nightLights(on) {
+    if (on === this._nightOn) return;
+    this._nightOn = on;
+    for (const l of this._nightLightList()) l.visible = on;
+  }
+
+  _nightLightList() { return [this.crane.spot, this.site.flood, this.crane.cab.interior].filter(Boolean); }
+
+  /** Compile the after-dark shader variants up front so dusk doesn't stutter. */
+  async _warmNightShaders() {
+    const L = this._nightLightList();
+    if (!L.length || this._warming) return;
+    this._warming = true;
+    const prev = L.map((l) => l.visible);
+    try {
+      L.forEach((l) => { l.visible = true; });
+      if (this.renderer.compileAsync) await this.renderer.compileAsync(this.scene, this.camera);
+      else this.renderer.compile(this.scene, this.camera);
+    } catch (e) { /* not fatal */ }
+    // lights may have been rebuilt meanwhile; re-apply the wanted state
+    const want = this._nightOn;
+    this._nightOn = undefined;
+    if (want === undefined) L.forEach((l, i) => { l.visible = prev[i]; });
+    else this._nightLights(want);
+    this._warming = false;
   }
 
   _lmiAlarms(dt) {
@@ -735,7 +824,7 @@ export class Game {
         o.yaw -= lk.dx * 0.005; o.pitch = clamp(o.pitch + lk.dy * 0.004, 0.22, 1.45);
         o.dist = clamp(o.dist * Math.pow(this.input.look.zoom, 0.02 * 60 * dt), 15, 420);
         const ht = this.hook.load ? this.hook.X : this.hook.saddle;
-        o.target.lerp(new THREE.Vector3(ht.x * 0.6, Math.max(8, ht.y * 0.6), ht.z * 0.6), 1 - Math.exp(-dt * 1.5));
+        if (!this.orbitLock) o.target.lerp(_tgt.set(ht.x * 0.6, Math.max(8, ht.y * 0.6), ht.z * 0.6), 1 - Math.exp(-dt * 1.5));
       }
       this.orbitCam.position.set(o.target.x + Math.sin(o.yaw) * Math.cos(o.pitch) * o.dist, o.target.y + Math.sin(o.pitch) * o.dist, o.target.z + Math.cos(o.yaw) * Math.cos(o.pitch) * o.dist);
       this.orbitCam.lookAt(o.target);
@@ -756,18 +845,34 @@ export class Game {
     this.hook.setVisible(true);
   }
 
+  /** Is anything that casts a visible shadow (or shows in the hook camera) moving right now? */
+  _sceneMoving() {
+    const h = this.hook;
+    return this.crane.isMoving() || !!this.crane.climb || h.V.lengthSq() > 0.0009 || this.state === 'title' ||
+      this.vehicles.trucks.some((t) => t.state === 'arriving' || t.state === 'leaving');
+  }
+
   _render(dt) {
     const r = this.renderer;
     r.info.autoReset = false;
     r.info.reset();
-    // shadows: update every frame on high, every 2nd frame on medium
-    if (this.q.shadows > 0) r.shadowMap.needsUpdate = this.q.shadows >= 2 || this.frameN % 2 === 0;
+    // Shadows only need redrawing when a caster moves (or the sun refits). While the crane is
+    // still, refresh twice a second for workers and slow changes; while moving, at the preset rate.
+    const moving = this._sceneMoving();
+    this.shadowT = (this.shadowT || 0) - dt;
+    let shadowUpd = false;
+    if (this.env.shadowLevel > 0 && this.env.shadowStrength > 0.01) {
+      if (this.env.shadowDirty) { shadowUpd = true; this.env.shadowDirty = false; }
+      else if (this.shadowT <= 0) shadowUpd = true;
+      if (shadowUpd) this.shadowT = moving ? (this.env.shadowLevel >= 2 ? 0 : 1 / 30) : 0.5;
+    }
+    r.shadowMap.needsUpdate = shadowUpd;
     const playing = this.state === 'playing' || this.state === 'paused';
     const showPip = playing && this.pipVisible && this.mode !== 'hook';
     const cabMonitor = playing && this.mode === 'cab';
     this.pipT -= dt;
     if ((showPip || cabMonitor) && this.pipT <= 0) {
-      this.pipT = 1 / (showPip ? this.q.pipHz : 8);
+      this.pipT = showPip && moving ? 1 / this.q.pipHz : 0.25;
       for (const rp of this.hook.ropes) rp.visible = false;
       this.crane.trolleyGroup.visible = false;
       r.setRenderTarget(this.pipRT);
@@ -791,22 +896,39 @@ export class Game {
     }
   }
 
+  /** Auto quality: measure the real frame rate over 2 s windows and walk the PERF_STEPS ladder. */
   _perfAdapt(dt) {
-    if (this.settings.quality !== 'auto' || this.state !== 'playing') return;
+    if (this.settings.quality !== 'auto' || this.state !== 'playing' || document.hidden) return;
     const p = this.perf;
-    if (this.fps < 38) { p.lowT += dt; p.highT = 0; } else if (this.fps > 56) { p.highT += dt; p.lowT = 0; } else { p.lowT = 0; p.highT = 0; }
-    if (p.lowT > 3 && this.pixelRatio > 0.7) {
-      p.lowT = 0;
-      this.pixelRatio = Math.max(0.7, this.pixelRatio - 0.15);
-      this.renderer.setPixelRatio(this.pixelRatio);
-      this._resize();
-      if (this.pixelRatio < 1 && this.env.shadowLevel > 0) this.env.setShadows(0);
-    } else if (p.highT > 6 && this.pixelRatio < this.maxPR) {
-      p.highT = 0;
-      this.pixelRatio = Math.min(this.maxPR, this.pixelRatio + 0.1);
-      this.renderer.setPixelRatio(this.pixelRatio);
-      this._resize();
-    }
+    p.frames = (p.frames || 0) + 1;
+    p.time = (p.time || 0) + dt;
+    p.cool = Math.max(0, (p.cool || 0) - dt);
+    if (p.time < 2) return;
+    const fps = p.frames / p.time;
+    p.frames = 0; p.time = 0;
+    p.level = p.level || 0;
+    if (fps < 47 && p.level < PERF_STEPS.length - 1 && p.cool <= 0 && !p.stuck) {
+      // a frame-capped device (e.g. phone power-saving at 30 fps) won't speed up: stop degrading
+      if (p.lastFps && fps < p.lastFps * 1.08) p.noGain = (p.noGain || 0) + 1; else p.noGain = 0;
+      if (p.noGain >= 2) { p.stuck = true; return; }
+      p.lastFps = fps;
+      this._applyPerfLevel(p.level + 1);
+      p.cool = 3; p.good = 0;
+    } else if (fps > 58) {
+      p.good = (p.good || 0) + 2;
+      if (p.good >= 14 && p.level > 0 && p.cool <= 0) { this._applyPerfLevel(p.level - 1); p.good = 0; p.cool = 12; }
+    } else p.good = 0;
+  }
+
+  _applyPerfLevel(level) {
+    const st = PERF_STEPS[level], base = QUALITY[this.qName];
+    this.perf.level = level;
+    this.pixelRatio = Math.max(0.55, this.maxPR * st.prMul);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.q.pipHz = st.pipHz ?? base.pipHz;
+    const sh = st.shadows === null ? base.shadows : Math.min(base.shadows, st.shadows);
+    if (sh !== this.env.shadowLevel) this.env.setShadows(sh);
+    this._resize();
   }
 
   _resize() {
@@ -819,5 +941,5 @@ export class Game {
 }
 
 const _c = new THREE.Color(), _c2 = new THREE.Color();
-const _camP = new THREE.Vector3(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+const _camP = new THREE.Vector3(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _focus = new THREE.Vector3(), _tgt = new THREE.Vector3();
 function nextFrame() { return new Promise((r) => requestAnimationFrame(() => r())); }

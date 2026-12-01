@@ -31,6 +31,9 @@ export class City {
     this.rng = new RNG(opts.seed || 1);
     this.type = opts.type || 'midtown';
     this.extent = opts.extent || 720;
+    this.trafficMax = opts.traffic || 170;
+    this.craneR = opts.craneR || 0; // radius the crane's jib sweeps (crane at the origin)
+    this.nearTop = 0; // highest roof (incl. plant / pitched roofs) inside that radius
     this.group = new THREE.Group();
     this.group.name = 'city';
     scene.add(this.group);
@@ -362,7 +365,11 @@ export class City {
     else H = rng.chance(0.12) ? rng.range(45, 110) : rng.range(12, 40);
     // keep buildings right next to the site modest so the crane can be seen
     if (dist < 170) H = Math.min(H, rng.range(18, 42));
+    // lots the jib swings over stay low-rise, so a crane only as tall as the work can slew over them
+    const near = this.craneR > 0 && Math.hypot(Math.max(r.x0, -r.x1, 0), Math.max(r.z0, -r.z1, 0)) < this.craneR;
+    if (near) H = Math.min(H, rng.range(7, 14));
     H = Math.max(6, Math.round(H / STOREY) * STOREY);
+    let roofExtra = 4.5;
     const style = rng.pick(styles);
     const fb = facadeB[style];
     const tint = rng.range(0.82, 1.0);
@@ -419,6 +426,7 @@ export class City {
     if (this.type === 'suburban' && H < 14 && rng.chance(0.5)) {
       // pitched roof
       const ridge = Math.min(r.w, r.d) * 0.35;
+      roofExtra = Math.max(roofExtra, ridge + 0.7);
       const alongX = r.w > r.d;
       const g2 = detail;
       const c = rng.pick([0x5a3a2e, 0x3f4448, 0x6b3b2b]);
@@ -431,6 +439,7 @@ export class City {
       }
       if (rng.chance(0.6)) treeGeo(trees, lot.x0 + 2, lot.z0 + 2, 0.9, rng, 0.16);
     }
+    if (near) this.nearTop = Math.max(this.nearTop, top + roofExtra);
   }
 
   _facadeBox(b, x0, z0, x1, z1, y0, y1, uo, vo, color) {
@@ -513,7 +522,7 @@ export class City {
     for (const sz of [-1.35, 1.35]) carB.box(1.9, 0.62, 0.62, 0, 0.32, sz, 0x111111);
     carB.box(1.5, 0.15, 0.05, 0, 0.75, -2.16, 0xffe9b0);
     carB.box(1.5, 0.15, 0.05, 0, 0.75, 2.16, 0x8a1010);
-    const maxCars = 170;
+    const maxCars = this.trafficMax || 170;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.carMesh = new THREE.InstancedMesh(carB.build(), mat, maxCars);
     this.carMesh.frustumCulled = false;
@@ -634,6 +643,7 @@ export class City {
     this.carLights.geometry.attributes.color.needsUpdate = true;
     this.carLights.material.opacity = 0.15 + night * 0.85;
     this.lampPoints.material.opacity = night * 0.95;
+    this.lampPoints.visible = night > 0.01; // fully transparent glows still cost fill
     this.redPoints.material.opacity = 0.25 + night * 0.75;
     this.signalPoints.material.opacity = 0.55 + night * 0.45;
     for (const mat of this.facadeMats) mat.emissiveIntensity = night * 0.9;

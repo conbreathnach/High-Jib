@@ -31,7 +31,7 @@ export class Autopilot {
       wantY = horiz > 3 ? Math.max(safe, top.y + l.rig.sv + 0.4) : top.y + Math.max(0.35, l.rig.sv - 0.12);
       return this._drive(out, T, wantY, hook.saddle, horiz > 3 ? 1 : 0.5);
     }
-    if (ph === 'slinging' || ph === 'slingSkip' || ph === 'unhooking' || ph === 'unhookSkip' || ph === 'filling' || ph === 'climbing' || ph === 'waitDelivery') {
+    if (ph === 'slinging' || ph === 'slingSkip' || ph === 'unhooking' || ph === 'unhookSkip' || ph === 'filling' || ph === 'climbing' || ph === 'lowering' || ph === 'lowerDone' || ph === 'waitDelivery') {
       return this._hold(out);
     }
     if (ph === 'takeWeight') {
@@ -96,7 +96,9 @@ export class Autopilot {
     const rx = Math.cos(crane.slew), rz = -Math.sin(crane.slew);
     const eRad = ex * jx + ez * jz, eTan = ex * rx + ez * rz;
     const near = Math.abs(arc) < 4 && Math.abs(dr) < 4;
-    let slewCmd = clamp(-arc * (near ? 0.22 : 0.09) * gain, -1, 1) + clamp(eTan * 0.3, -0.6, 0.6);
+    // close to the mast a big slew angle is only a short arc: steer on an effective radius so it still turns
+    const arcEff = dth * Math.max(rT, 12);
+    let slewCmd = clamp(-arcEff * (near ? 0.22 : 0.09) * gain, -1, 1) + clamp(eTan * 0.3, -0.6, 0.6);
     let trolCmd = clamp(dr * (near ? 0.35 : 0.22) * gain, -1, 1) + clamp(eRad * 0.3, -0.6, 0.6);
     const cy = curY != null ? curY : P.y;
     const dy = wantY - cy;

@@ -414,21 +414,24 @@ export function rainGlassTexture(seed = 1) {
 }
 
 /** Dirt / smudge on cab glass. */
+/** Cab glazing in one layer: faint blue-grey tint with road dust towards the bottom and speckles. */
 export function dirtGlassTexture() {
   return cached('dirtglass', () => {
     const N = 256;
     const [c, ctx] = canvas(N, N);
     const rng = new RNG(99);
     ctx.clearRect(0, 0, N, N);
+    ctx.fillStyle = 'rgba(196,219,230,0.07)';
+    ctx.fillRect(0, 0, N, N);
     for (let i = 0; i < 40; i++) {
       const x = rng.range(0, N), y = rng.range(N * 0.4, N), r = rng.range(10, 50);
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(120,110,90,0.12)');
+      g.addColorStop(0, 'rgba(120,110,90,0.045)');
       g.addColorStop(1, 'rgba(120,110,90,0)');
       ctx.fillStyle = g;
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
-    speckle(ctx, N, N, 300, ['#a09880', '#ffffff'], rng, [1, 2], [0.05, 0.2]);
+    speckle(ctx, N, N, 300, ['#a09880', '#ffffff'], rng, [1, 2], [0.02, 0.07]);
     return toTex(c, { aniso: false });
   });
 }

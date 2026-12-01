@@ -144,7 +144,13 @@ export class AudioEngine {
     if (!this.ready) return;
     this.t += dt;
     const c = this.ctx, now = c.currentTime;
-    const set = (param, v, tc = 0.08) => param.setTargetAtTime(v, now, tc);
+    // only schedule real changes: dozens of automation events per frame load the audio thread on phones
+    const set = (param, v, tc = 0.08) => {
+      const last = param._hjLast;
+      if (last !== undefined && Math.abs(v - last) <= Math.max(2e-4, Math.abs(last) * 0.01)) return;
+      param._hjLast = v;
+      param.setTargetAtTime(v, now, tc);
+    };
     const paused = s.paused;
     const cabMuffle = s.inCab ? 1 : 0.6;
     // motors

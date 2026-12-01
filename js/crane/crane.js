@@ -8,8 +8,10 @@ import { capacityAt } from './models.js';
 import { buildCab } from './cab.js';
 
 export const JB = 4.4; // jib bottom chord height above mast top
-const PIVOT_DROP = 0.78; // sheave bottom below jib chord
-const BASE_Y = 0.2;
+export const PIVOT_DROP = 0.78; // sheave bottom below jib chord
+export const BASE_Y = 0.2;
+export const ROPE_MIN = 2.5; // hook block can't come closer to the trolley than this
+export const CW_DROP = 2.2; // counterweights hang this far below the jib chords
 
 function rampVel(v, target, acc, dec, dt) {
   // accelerate toward target if |target| > |v| in same direction, otherwise decelerate
@@ -72,7 +74,7 @@ export class Crane {
     this.lmi = { load: 0, cap: model.maxLoad, ratio: 0, cut: false, warn: false, over: false };
     this.rMin = 3.8;
     this.rMax = model.jib - 1.2;
-    this.ropeMin = 2.5;
+    this.ropeMin = ROPE_MIN;
     this.lightsOn = false;
     this._t = 0;
     this.build();
@@ -82,6 +84,12 @@ export class Crane {
   get jibY() { return this.mastTopY + JB; }
   get pivotY() { return this.jibY - PIVOT_DROP; }
   get ropeMax() { return this.pivotY + 0.6; }
+  /** Highest the hook can be raised with n mast sections. */
+  hookMaxAt(n = this.sections) { return BASE_Y + n * this.model.sectionH + JB - PIVOT_DROP - this.ropeMin; }
+  /** Lowest part of the slewing jib / counter-jib (the counterweights) with n mast sections. */
+  slewClearAt(n = this.sections) { return BASE_Y + n * this.model.sectionH + JB - CW_DROP; }
+  /** Height of the jib with n sections (for display). */
+  jibYAt(n = this.sections) { return BASE_Y + n * this.model.sectionH + JB; }
   capacity(r = this.trolley) { return capacityAt(this.model, r); }
 
   pivotWorld(out) {
@@ -521,9 +529,10 @@ export class Crane {
     return out.copy(this.climbLanding).add(new THREE.Vector3(0, this.mastTopY, 0)).add(this.origin);
   }
 
-  startClimb(onDone) {
+  /** Jack the top up (dir 1, a new section goes in) or down (dir -1, the top section comes out). */
+  startClimb(onDone, dir = 1) {
     if (this.climb) return;
-    this.climb = { t: 0, dur: 26, onDone, vel: 0 };
+    this.climb = { t: 0, dur: 26, onDone, vel: 0, dir: dir < 0 ? -1 : 1 };
   }
 
   setSections(n) {
@@ -538,6 +547,13 @@ export class Crane {
     for (let i = 0; i < this.sections; i++) {
       m.makeTranslation(0, BASE_Y + i * H, 0);
       this.mast.setMatrixAt(i, m);
+    }
+    if (this.climb && this.climbOffset < -0.01) {
+      // climbing down: the top section is drawn out of the mast as the top settles
+      const k = clamp((H + this.climbOffset) / H, 0.001, 1);
+      m.makeScale(1, k, 1);
+      m.setPosition(0, BASE_Y + (this.sections - 1) * H, 0);
+      this.mast.setMatrixAt(this.sections - 1, m);
     }
     if (this.climb && this.climbOffset > 0.05) {
       // a new section grows into the gap (hidden mostly by the climbing frame)
@@ -558,15 +574,16 @@ export class Crane {
       c.t += dt;
       const k = clamp(c.t / c.dur, 0, 1);
       const prev = this.climbOffset;
-      this.climbOffset = easeInOut(k) * M.sectionH;
+      this.climbOffset = easeInOut(k) * M.sectionH * (c.dir || 1);
       c.vel = (this.climbOffset - prev) / Math.max(dt, 1e-4);
       this.slewVel = approach(this.slewVel, 0, 0.05 * dt);
       this.trolleyVel = 0;
       this.hoistVel = 0;
       this.rope += this.climbOffset - prev; // hook keeps its height while the crane climbs
+      if (this.rope < this.ropeMin) this.rope = this.ropeMin; // (climbing down: block rides down with the trolley)
       if (k >= 1) {
         this.climbOffset = 0;
-        this.sections += 1;
+        this.sections += c.dir || 1;
         this.climb = null;
         if (c.onDone) c.onDone();
       }
@@ -655,7 +672,7 @@ export class Crane {
     }
     const flood = this.lightsOn ? 1 : 0;
     this.spot.intensity = flood * 70;
-    for (const g of this.floodGlows) g.material.opacity = flood * 0.9;
+    for (const g of this.floodGlows) { g.material.opacity = flood * 0.9; g.visible = flood > 0.01; }
     this.cab.interior.intensity = night > 0.4 ? 2.2 * night : 0;
     this.cab.update(dt, this);
   }

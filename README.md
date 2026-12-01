@@ -12,7 +12,8 @@ You sit in the cab at the top of a tower crane on a randomly generated construct
 - **Load moment indicator (LMI)**: capacity falls with radius (load chart on the cab pillar); pre-warning at 90%, hoist-up and trolley-out cut-outs at 100%.
 - **Physics**: the hook and load are a pendulum on an elastic rope. Loads swing, bounce, spin on the swivel and get pushed by the wind. Slack rope, "taking the weight", side-pull detection and collisions are all modelled.
 - **Rigging**: 4- and 2-leg chain slings with individual links, coloured webbing round slings, wire rope slings, pallet forks and the concrete skip's bail.
-- **Climbing**: on tall buildings a wagon brings a new mast section. Land it on the climbing frame and the crane jacks itself up 5 m. Mast ties appear as it grows.
+- **Crane height that grows with the job**: the crane is erected only as tall as the work needs, then climbs as the building rises. A wagon brings mast sections; land each one on the climbing frame and the climbing gang jacks the crane up a section. Mast ties appear when it's close to a building.
+- **Set the height yourself** in *Menu → Site → Crane height*: a side view shows the crane against the buildings, the hook's reach and the working level. Raise it a section at a time, or climb it down (you then lift the spare section to the yard, and the next climb reuses it). Auto-climb can be switched off; the crane still climbs if it can't reach the work.
 - Three cranes to earn (HJ 150, HJ 280, HJ 420 hammerhead) and five liveries.
 
 **The cab**
@@ -37,7 +38,7 @@ You sit in the cab at the top of a tower crane on a randomly generated construct
 **The tech**
 - three.js, plain ES modules, no build step.
 - Installable PWA: add it to your home screen to play fullscreen and offline.
-- Auto quality with dynamic resolution, a low/medium/high setting and a resolution slider.
+- Auto quality: picks a preset for your device, then steps down (hook-camera rate, resolution, shadows) if the frame rate drops. Shadows and the hook camera only redraw when something moves; night-only lights are added at dusk. Low/medium/high presets and a resolution setting are in Settings.
 - Touch joysticks (floating, optional 5-notch stepped mode with haptics), keyboard and gamepad.
 - Saves automatically to the device.
 
@@ -81,7 +82,7 @@ The empty `.nojekyll` file tells GitHub Pages to serve the files as they are.
 It then launches fullscreen in landscape and works offline.
 
 ### Updating the game later
-Phones that installed the game cache it for offline play. After you change files, bump `VERSION` in `sw.js` (e.g. `highjib-v1.0.1`). Players get the new version the next time they open the game.
+Phones that installed the game cache it for offline play. After you change files, bump `VERSION` in `sw.js` (e.g. `highjib-v1.1.1`). Players get the new version the next time they open the game.
 
 ### Run it locally
 Any static web server works, for example:

@@ -460,7 +460,7 @@ export class Load {
     this.id = NEXT_ID++;
     const rng = opts.rng || new RNG(this.id * 7919);
     this.rng = rng;
-    const dims = opts.dims || def.dims;
+    const dims = opts.dims || (opts.style && opts.style.dims) || def.dims;
     this.dims = { w: dims[0], h: dims[1], d: dims[2] };
     this.mass = Math.round(opts.mass ?? rng.range(def.mass[0], def.mass[1]));
     this.emptyMass = this.mass;

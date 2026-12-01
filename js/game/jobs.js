@@ -5,6 +5,7 @@ import { Load, LOAD_TYPES } from './loads.js';
 import { WIND_STOP, WIND_WARN } from '../world/weather.js';
 import { glowTexture } from '../core/textures.js';
 import { HOOK_MASS } from '../crane/hook.js';
+import { planHeight, HEIGHT } from '../crane/height.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const POUR_RATE = 0.06; // m3/s
@@ -225,13 +226,13 @@ export class Jobs {
     load.heavy = load.mass / cap > 0.85;
   }
 
-  _needsClimb() {
-    const c = this.g.crane;
-    if (!c.climbFrame.visible || c.sections >= c.maxSections - 1) return false;
-    let maxY = 0;
-    for (const b of this.g.site.buildings) if (!b.done) maxY = Math.max(maxY, b.workY + (b.screens ? 1.5 : 0));
-    const hookMax = c.pivotY - c.ropeMin;
-    return hookMax - maxY < 15;
+  /** Current crane height plan; keeps the auto-climb session going until there's proper headroom. */
+  heightPlan() {
+    const g = this.g;
+    let hp = planHeight(g, this.climbSession);
+    if (hp.climb === 'auto' || hp.climb === 'needed') this.climbSession = true;
+    else if (this.climbSession) { this.climbSession = false; hp = planHeight(g, false); }
+    return hp;
   }
 
   _startBuildings() {
@@ -272,8 +273,11 @@ export class Jobs {
     const g = this.g, rng = g.rng;
     this._startBuildings();
     this._tidyLaydown();
-    // climbing first (if the delivery bay is busy, carry on with other work until it frees up)
-    if (this._needsClimb()) { const cj = this._climbJob(); if (cj) return cj; }
+    // crane height first: climbs (needed, automatic or booked by the player), then a booked climb-down
+    // (if the delivery bay is busy, carry on with other work until it frees up)
+    const hp = this.heightPlan();
+    if (hp.climb) { const cj = this._climbJob(hp); if (cj) return cj; }
+    else if (hp.lower) { const lj = this._lowerJob(hp); if (lj) return lj; }
     // wagon waiting to be unloaded
     const fb = g.vehicles.flatbed;
     if (fb && fb.state === 'parked' && fb.loads.length) return this._unloadJob(fb);
@@ -389,7 +393,7 @@ export class Jobs {
         nj.id = j.id;
         nj.started = j.started;
         nj.fromTruck = t;
-        if (j.kind === 'climb' || j.isClimb) { nj.kind = 'climb'; nj.isClimb = true; }
+        if (j.kind === 'climb' || j.isClimb) { nj.kind = 'climb'; nj.isClimb = true; nj.reason = j.reason; }
         this.job = nj;
         this._beginPhase();
       }
@@ -643,20 +647,12 @@ export class Jobs {
     return j;
   }
 
-  _climbJob() {
+  _climbJob(hp) {
     const g = this.g, c = g.crane;
-    const truck = g.vehicles.flatbed && g.vehicles.flatbed.loads.some((l) => l.typeId === 'mastSection') ? g.vehicles.flatbed : null;
+    const fb = g.vehicles.flatbed;
+    const truck = fb && fb.loads.some((l) => l.typeId === 'mastSection' && g.site.loads.has(l)) ? fb : null;
+    const stock = !truck ? g.site.stockOf('mastSection') : null;
     const j = this._baseJob('climb', 'Climb the crane: new mast section to the climbing frame');
-    if (!truck) {
-      if (g.vehicles.flatbed) return null;
-      const t = g.vehicles.spawnFlatbed(['mastSection'], g.rng, (tt) => this._truckParked(tt), { mastSection: { color: c.livery.main } }, { mastSection: { dims: [c.model.mastW, c.model.sectionH, c.model.mastW] } });
-      g.radio.say('Mast section is on the wagon, climbing gang are getting set up.', { who: 'Site office' });
-      j.truck = t;
-      j.wantType = 'mastSection';
-      j.phase = 'waitDelivery';
-    } else {
-      j.truck = truck;
-    }
     const land = c.climbLandingWorld(new THREE.Vector3());
     j.dest = { x: land.x, y: land.y, z: land.z, yaw: 0, tol: 0.7, label: 'the climbing frame', kind: 'climb' };
     j.onDone = () => {
@@ -664,14 +660,74 @@ export class Jobs {
       j.phase = 'climbing';
     };
     j.isClimb = true;
-    if (j.phase !== 'waitDelivery') {
-      const load = truck.loads.find((l) => l.typeId === 'mastSection');
-      const nj = this._liftJob({ load, dest: j.dest, title: j.title, onDone: j.onDone });
-      nj.fromTruck = truck;
-      nj.isClimb = true;
-      nj.kind = 'climb';
-      return nj;
+    j.reason = hp ? hp.climb : 'auto';
+    if (!truck && !stock) {
+      if (fb) return null;
+      const n = clamp(hp ? hp.want : 1, 1, 2);
+      const types = n > 1 ? ['mastSection', 'mastSection'] : ['mastSection'];
+      const t = g.vehicles.spawnFlatbed(types, g.rng, (tt) => this._truckParked(tt), { mastSection: this._sectionStyle() }, { mastSection: { dims: this._sectionDims() } });
+      const what = n > 1 ? 'Two mast sections are' : 'Mast section is';
+      g.radio.say(j.reason === 'needed' ? `Hook can't get high enough over the work any more. ${what} on the wagon — we're climbing.`
+        : j.reason === 'booked' ? `You wanted more height: ${what.toLowerCase()} on the wagon, climbing gang are getting set up.`
+          : `Building's catching the crane up. ${what} on the wagon, climbing gang are getting set up.`, { who: 'Site office' });
+      j.truck = t;
+      j.wantType = 'mastSection';
+      j.phase = 'waitDelivery';
+      return j;
     }
+    const load = truck ? truck.loads.find((l) => l.typeId === 'mastSection' && g.site.loads.has(l)) : stock;
+    const nj = this._liftJob({ load, dest: j.dest, title: j.title, onDone: j.onDone });
+    if (truck) nj.fromTruck = truck;
+    nj.isClimb = true;
+    nj.kind = 'climb';
+    nj.reason = j.reason;
+    return nj;
+  }
+
+  _sectionDims() { const M = this.g.crane.model; return [M.mastW, M.sectionH, M.mastW]; }
+  _sectionStyle() { return { color: this.g.crane.livery.main, dims: this._sectionDims() }; }
+
+  /** Climb-down: the gang jacks the top down a section, then the spare section goes down to the yard. */
+  _lowerJob() {
+    const g = this.g, c = g.crane;
+    if (c.climb || g.hook.load || c.sections <= HEIGHT.MIN_SECTIONS) return null;
+    const j = this._baseJob('lower', 'Climb the crane down one section');
+    j.phase = 'lowering';
+    j.isLower = true;
+    j.par = 60;
+    j.pay = 0;
+    return j;
+  }
+
+  /** After a climb-down: the freed section sits on the climbing-frame landing, ready to lift down. */
+  _spareSectionJob(prev) {
+    const g = this.g, c = g.crane;
+    this._ensureClimbCollider();
+    const land = c.climbLandingWorld(new THREE.Vector3());
+    const sec = new Load('mastSection', { rng: g.rng.fork('spare' + this.count), dims: this._sectionDims(), style: this._sectionStyle() });
+    sec.setPose(land.x, land.y, land.z, 0);
+    sec.state = 'placed';
+    g.site.addLoad(sec);
+    sec.placeInWorld(g.world);
+    let dest = this._destSlot(sec);
+    if (!dest) { this._tidyLaydown(); dest = this._destSlot(sec); }
+    if (!dest) {
+      // laydown's full: the gang strips it down and it goes out on the next wagon
+      g.site.removeLoad(sec);
+      if (this.climbCollider) { g.world.remove(this.climbCollider); this.climbCollider = null; }
+      return null;
+    }
+    const j = this._liftJob({
+      load: sec, dest, title: 'Lift the spare mast section down to the yard',
+      onDone: (job) => {
+        const l = job.load;
+        l.state = 'stock';
+        dest.slot.load = l; dest.slot.reserved = false; l.slot = dest.slot;
+        if (this.climbCollider) { g.world.remove(this.climbCollider); this.climbCollider = null; }
+      },
+    });
+    j.id = prev.id;
+    j.started = prev.started;
     return j;
   }
 
@@ -683,6 +739,8 @@ export class Jobs {
     g.radio.resetGuide();
     if (job.kind === 'pour') {
       g.radio.say(`Pour's on: ${job.skips} skips for the ${job.building.stage === 'columns' ? 'columns and core' : 'slab'} on ${job.building.name}. Grab the skip.`, {});
+    } else if (job.kind === 'lower') {
+      g.radio.say('Climbing gang are up the mast to take a section out. Hands off the controls while she comes down.', { who: 'Climbing gang' });
     } else if (job.phase === 'waitDelivery') {
       g.radio.say(`Next up: ${LOAD_TYPES[job.wantType].name.toLowerCase()} for ${job.dest ? job.dest.label : 'the job'}, straight off the wagon when it lands.`, {});
     } else {
@@ -824,13 +882,28 @@ export class Jobs {
       return 'pour';
     }
     if (j.kind === 'climb' || j.isClimb) {
-      if (j.load) g.site.removeLoad(j.load);
+      if (j.load) {
+        const t = j.load.truck;
+        if (t) { t.removeLoad(j.load); if (!t.loads.length && t.state === 'parked') t.leave(); }
+        g.site.removeLoad(j.load);
+      }
+      if (g.crane.climb) { g.crane.climbOffset = 0; g.crane.climb = null; }
       g.crane.sections++;
       g.crane._updateMast();
       g.onCraneClimbed();
       j.onDone = null;
       this._complete();
       return 'climb';
+    }
+    if (j.kind === 'lower') {
+      if (g.crane.climb) { g.crane.climbOffset = 0; g.crane.climb = null; }
+      g.crane.sections--;
+      g.crane._updateMast();
+      g.onCraneClimbed(-1);
+      this.job = null;
+      this.cooldown = 1;
+      g.hud.jobChanged(null);
+      return 'lower';
     }
     const l = j.load, d = j.dest;
     if (!l || !d) { this.job = null; return 'skip'; }
@@ -858,6 +931,8 @@ export class Jobs {
       else if (l.state !== 'truck' && l.state !== 'stock') l.state = 'stock';
     }
     if (j.dest && j.dest.slot) j.dest.slot.reserved = false;
+    // a cancelled climb / climb-down that the player booked is un-booked
+    if ((j.isClimb && j.reason === 'booked') || j.kind === 'lower') g.craneTarget = g.crane.sections;
     this.job = null;
     this.cooldown = 6;
     this._hideMarkers();
@@ -1089,7 +1164,7 @@ export class Jobs {
         const load = t.loads.find((l) => l.typeId === 'mastSection');
         if (load) {
           const nj = this._liftJob({ load, dest: j.dest, title: j.title, onDone: j.onDone });
-          nj.fromTruck = t; nj.isClimb = true; nj.kind = 'climb'; nj.id = j.id;
+          nj.fromTruck = t; nj.isClimb = true; nj.kind = 'climb'; nj.id = j.id; nj.reason = j.reason;
           this.job = nj;
           this._beginPhase();
         }
@@ -1118,6 +1193,27 @@ export class Jobs {
       return;
     }
     if (j.phase === 'climbDone') { this.job.onDone = null; this._complete(); return; }
+    if (j.phase === 'lowering') {
+      this.status = { step: 'Climbing the crane down', progress: crane.climb ? clamp(crane.climb.t / crane.climb.dur, 0, 1) : 0, label: 'Hands off the controls' };
+      this._hideMarkers();
+      if (!j._lowerStarted) {
+        if (hook.load) { this.job = null; this.cooldown = 3; return; }
+        j._lowerStarted = true;
+        crane.startClimb(() => {
+          g.career.d.stats.climbs++;
+          g.radio.say(`She's down a section. Jib's at ${Math.round(crane.jibY)} metres now — spare section's on the frame, bring it down to the yard.`, { who: 'Climbing gang' });
+          g.onCraneClimbed(-1);
+          j.phase = 'lowerDone';
+        }, -1);
+      }
+      return;
+    }
+    if (j.phase === 'lowerDone') {
+      const nj = this._spareSectionJob(j);
+      if (nj) { this.job = nj; this._beginPhase(); g.hud.jobChanged(nj); }
+      else { j.onDone = null; this.job = null; this.cooldown = 3; g.hud.jobChanged(null); }
+      return;
+    }
     const load = j.load;
     if (!load || !g.site.loads.has(load)) { this.job = null; this.cooldown = 3; return; }
     switch (j.phase) {

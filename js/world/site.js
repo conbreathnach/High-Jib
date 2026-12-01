@@ -613,7 +613,7 @@ export class Site {
       }
       pos.needsUpdate = true;
     }
-    for (const s of this.siteLights) s.material.opacity = night * 0.9;
+    for (const s of this.siteLights) { s.material.opacity = night * 0.9; s.visible = night > 0.01; }
     this.flood.intensity = night > 0.35 ? 2600 * night : 0;
   }
 
