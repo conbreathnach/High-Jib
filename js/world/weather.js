@@ -98,6 +98,7 @@ export class Weather {
 
   /** Wind speed (m/s) at height y, including gusts. */
   speedAt(y) {
+    if (this.calm) return 0; // cheat: dead calm
     const prof = Math.pow(Math.max(y, 2) / 10, 0.16);
     return this.windBase * prof * (1 + this.gust);
   }

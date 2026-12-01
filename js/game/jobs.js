@@ -810,6 +810,8 @@ export class Jobs {
     const j = this.job, g = this.g;
     const s = j.stats;
     s.time = g.time - j.started;
+    // cheat: bumps, swings over people and hard landings don't count
+    if (g.cheats.noPenalty) Object.assign(s, { minorHits: 0, majorHits: 0, overPeople: 0, sidePull: false, hardLanding: false, overload: false, estop: false, spill: 0, damage: 0 });
     // score
     let mult = 1;
     const notes = [];
@@ -826,6 +828,7 @@ export class Jobs {
     if (tf < 0.55) { mult += 0.2; notes.push('quick'); } else if (tf < 0.85) mult += 0.1; else if (tf > 1.7) mult -= 0.1;
     mult -= s.minorHits * 0.05 + s.majorHits * 0.18 + s.overPeople * 0.15 + (s.sidePull ? 0.1 : 0) + (s.hardLanding ? 0.1 : 0) + (s.overload ? 0.12 : 0) + (s.estop ? 0.05 : 0) + s.spill * 0.04;
     mult = clamp(mult, 0.25, 1.8);
+    if (g.cheats.fiveStar) mult = 1.8; // cheat: every lift is perfect
     const stars = mult >= 1.42 ? 5 : mult >= 1.22 ? 4 : mult >= 1.0 ? 3 : mult >= 0.7 ? 2 : 1;
     const pay = Math.max(20, Math.round(j.pay * mult - s.damage));
     const xp = Math.round(j.pay * 0.5 * (0.5 + stars * 0.22));
@@ -1064,6 +1067,7 @@ export class Jobs {
 
   _incident(what) {
     const g = this.g;
+    if (g.cheats.noPenalty) return;
     g.career.d.stats.incidents++;
     g.site.resetSafetyBoard();
     g.hud.toast(`${what} — safety board reset to 0 days`, 'bad');

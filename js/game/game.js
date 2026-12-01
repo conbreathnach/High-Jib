@@ -64,6 +64,8 @@ export class Game {
     this.canvas = canvas;
     this.events = new Emitter();
     this.settings = loadSettings();
+    // secret cheat menu switches (Menu → Career, tap the yellow career card); kept between sessions
+    this.cheats = Object.assign({ speed: false, strong: false, steady: false, fiveStar: false, noPenalty: false, freezeTime: false, calm: false, moon: false }, this.settings.cheats || {});
     setUnits(this.settings.units);
     setCurrency(this.settings.currency);
     const cd = loadCareer();
@@ -256,6 +258,7 @@ export class Game {
     this.siteCompleteShown = this.site.buildings.every((x) => x.done && x.facade >= x.floors);
     this._updateTies();
     this.applyUpgrades();
+    this.applyCheats();
     this.applySettings();
     this.hud.jobChanged(null);
     this.orbit.target.set(0, this.crane.mastTopY * 0.4, 0);
@@ -493,12 +496,34 @@ export class Game {
   applyUpgrades() {
     const C = this.career;
     if (!this.hook) return;
-    this.hook.antiSway = C.enabled('antisway') ? 1 : 0;
+    this.hook.antiSway = this.cheats.steady ? 3 : C.enabled('antisway') ? 1 : 0;
     this.hook.laserEnabled = C.enabled('laser');
     this.crane.cab.mug.visible = C.has('mug');
     this.crane.cab.bobble.visible = C.has('bobble');
     this.settings.airHorn = C.has('airhorn');
     this.crane.ledBoost = C.has('leds') ? 1.8 : 1;
+  }
+
+  /** Push the cheat switches into the crane, hook and weather, and remember them. */
+  applyCheats(persist = false) {
+    const ch = this.cheats;
+    if (this.crane) { this.crane.cheatSpeed = ch.speed ? 2.2 : 1; this.crane.cheatStrong = ch.strong; }
+    if (this.hook) this.hook.gScale = ch.moon ? 0.165 : 1;
+    if (this.weather) this.weather.calm = ch.calm;
+    this.applyUpgrades();
+    if (persist) { this.settings.cheats = { ...ch }; saveSettings(this.settings); }
+  }
+
+  /** Rebuild the current site from its save with a change applied (cheats: swap crane or paint). */
+  rebuildSite(mutate) {
+    this.save();
+    const saved = loadSite();
+    if (!saved) return false;
+    mutate(saved);
+    this.buildSite(saved.seed, saved.type, saved);
+    this.hasSave = true;
+    this.save();
+    return true;
   }
 
   // ---------------------------------------------------------------- tutorial
@@ -770,6 +795,7 @@ export class Game {
 
   _advanceClock(dt) {
     const S = this.settings;
+    if (this.cheats.freezeTime) return; // cheat: the clock stands still
     let h = this.hour;
     const prev = h;
     if (S.timeMode === 'day') h = 12.5;

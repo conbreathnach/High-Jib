@@ -58,6 +58,7 @@ export class Hook {
     this.world = world;
     this.events = new Emitter();
     this.mode = 'free';
+    this.gScale = 1; // gravity multiplier (cheat: moon gravity)
     this.X = new THREE.Vector3(0, 20, -15);
     this.V = new THREE.Vector3();
     this.saddle = new THREE.Vector3();
@@ -228,7 +229,7 @@ export class Hook {
     _rel.subVectors(this.V, _Pv);
     const rate = -_rel.dot(_u);
     let T = stretch > 0 ? Math.max(0, k * stretch + c * rate) : 0;
-    _F.set(0, -m * G, 0).addScaledVector(_u, T);
+    _F.set(0, -m * G * this.gScale, 0).addScaledVector(_u, T);
     this._drag(0.35, 1.1, wind, _tmp);
     _F.add(_tmp);
     this.V.addScaledVector(_F, h / m);
@@ -260,7 +261,7 @@ export class Hook {
           T = kRope(L) * stretch2;
           this.slingsTaut = true;
           _u.copy(_d);
-          if (T >= (m + this.load.mass) * G) {
+          if (T >= (m + this.load.mass) * G * this.gScale) {
             this._liftOff(crane);
             return;
           }
@@ -333,7 +334,7 @@ export class Hook {
     _rel.subVectors(this.V, _Pv);
     const rate = -_rel.dot(_u);
     const T = stretch > 0 ? Math.max(0, k * stretch + c * rate) : 0;
-    _F.set(0, -M * G, 0).addScaledVector(_u, T);
+    _F.set(0, -M * G * this.gScale, 0).addScaledVector(_u, T);
     this._drag(load.windArea, load.cd, wind, _tmp);
     _F.add(_tmp);
     this.V.addScaledVector(_F, h / M);
@@ -390,7 +391,7 @@ export class Hook {
     this.u.copy(_u);
     this.saddle.copy(this.X).addScaledVector(_u, dcm);
     // landing detection: the surface is carrying most of the weight
-    if (this.supportTime > 0.12 && T < 0.62 * M * G && this.V.length() < 0.6) {
+    if (this.supportTime > 0.12 && T < 0.62 * M * G * this.gScale && this.V.length() < 0.6) {
       this._toResting(r.supportHit, false);
     }
   }

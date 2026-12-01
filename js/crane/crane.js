@@ -668,8 +668,8 @@ export class Crane {
       this._updateMast();
       return;
     }
-    // LMI
-    const cap = this.capacity();
+    // LMI (cheat: a super-strong crane never reaches its limit)
+    const cap = this.capacity() * (this.cheatStrong ? 50 : 1);
     const ratio = loadKg / cap;
     const L = this.lmi;
     L.load = loadKg; L.cap = cap; L.ratio = ratio;
@@ -682,35 +682,36 @@ export class Crane {
       return;
     }
     const prec = this.precision ? 0.3 : 1.0;
+    const sp = this.cheatSpeed || 1; // cheat: faster drives
     const curve = (v) => Math.sign(v) * Math.pow(Math.abs(v), 1.45);
     const loadFrac = clamp(loadKg / M.maxLoad, 0, 1);
 
     // slew (input +1 = slew right => negative angular velocity)
-    const sCmd = -curve(inp.slew) * M.slewMax * prec;
-    const sAcc = M.slewAcc * (1 - 0.5 * loadFrac) * (this.precision ? 0.7 : 1);
+    const sCmd = -curve(inp.slew) * M.slewMax * prec * sp;
+    const sAcc = M.slewAcc * (1 - 0.5 * loadFrac) * (this.precision ? 0.7 : 1) * sp;
     this.slewVel = rampVel(this.slewVel, sCmd, sAcc, sAcc * 0.85, dt);
     if (inp.slew === 0) this.slewVel += this.windSlewTorque * dt;
     this.slew += this.slewVel * dt;
 
     // trolley (input +1 = out)
-    let tCmd = curve(inp.trolley) * M.trolleyMax * prec;
+    let tCmd = curve(inp.trolley) * M.trolleyMax * prec * sp;
     if (L.cut && tCmd > 0) tCmd = 0;
-    const slowZone = (d) => (d <= 0 ? 0 : Math.min(M.trolleyMax, 0.1 + d * 0.28));
+    const slowZone = (d) => (d <= 0 ? 0 : Math.min(M.trolleyMax * sp, 0.1 + d * 0.28 * sp));
     if (tCmd > 0) tCmd = Math.min(tCmd, slowZone(this.rMax - this.trolley));
     if (tCmd < 0) tCmd = -Math.min(-tCmd, slowZone(this.trolley - this.rMin));
-    this.trolleyVel = rampVel(this.trolleyVel, tCmd, M.trolleyAcc * (this.precision ? 0.6 : 1), M.trolleyAcc * 1.25, dt);
+    this.trolleyVel = rampVel(this.trolleyVel, tCmd, M.trolleyAcc * (this.precision ? 0.6 : 1) * sp, M.trolleyAcc * 1.25 * sp, dt);
     this.trolley += this.trolleyVel * dt;
     if (this.trolley >= this.rMax) { this.trolley = this.rMax; if (this.trolleyVel > 0) this.trolleyVel = 0; }
     if (this.trolley <= this.rMin) { this.trolley = this.rMin; if (this.trolleyVel < 0) this.trolleyVel = 0; }
 
     // hoist (input +1 = hoist up = shorter rope)
-    const vMax = lerp(M.hoistFast, M.hoistSlow, loadFrac) * prec;
+    const vMax = lerp(M.hoistFast, M.hoistSlow, loadFrac) * prec * sp;
     let hCmd = curve(inp.hoist) * vMax;
     if (L.cut && hCmd > 0) hCmd = 0;
-    const upSlow = (d) => (d <= 0 ? 0 : Math.min(M.hoistFast, 0.08 + d * 0.3));
+    const upSlow = (d) => (d <= 0 ? 0 : Math.min(M.hoistFast * sp, 0.08 + d * 0.3 * sp));
     if (hCmd > 0) hCmd = Math.min(hCmd, upSlow(this.rope - this.ropeMin));
     if (hCmd < 0) hCmd = -Math.min(-hCmd, upSlow(this.ropeMax - this.rope));
-    this.hoistVel = rampVel(this.hoistVel, hCmd, M.hoistAcc, M.hoistAcc * 1.3, dt);
+    this.hoistVel = rampVel(this.hoistVel, hCmd, M.hoistAcc * sp, M.hoistAcc * 1.3 * sp, dt);
     this.rope -= this.hoistVel * dt;
     if (this.rope <= this.ropeMin) { this.rope = this.ropeMin; if (this.hoistVel > 0) this.hoistVel = 0; }
     if (this.rope >= this.ropeMax) { this.rope = this.ropeMax; if (this.hoistVel < 0) this.hoistVel = 0; }

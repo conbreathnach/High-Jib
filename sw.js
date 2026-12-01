@@ -1,5 +1,5 @@
 // Service worker: cache the app shell so High Jib works offline once installed.
-const VERSION = 'highjib-v1.2.0';
+const VERSION = 'highjib-v1.3.0';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/vendor/three.min.js',
@@ -7,7 +7,7 @@ const ASSETS = [
   'js/world/collision.js', 'js/world/env.js', 'js/world/weather.js', 'js/world/city.js', 'js/world/site.js', 'js/world/building.js', 'js/world/vehicles.js', 'js/world/workers.js', 'js/world/birds.js', 'js/world/plant.js',
   'js/crane/models.js', 'js/crane/crane.js', 'js/crane/cab.js', 'js/crane/hook.js', 'js/crane/height.js',
   'js/game/loads.js', 'js/game/jobs.js', 'js/game/radio.js', 'js/game/career.js', 'js/game/game.js', 'js/game/autopilot.js',
-  'js/ui/hud.js', 'js/ui/menus.js', 'js/ui/map.js', 'js/ui/heightview.js',
+  'js/ui/hud.js', 'js/ui/menus.js', 'js/ui/map.js', 'js/ui/heightview.js', 'js/ui/cheats.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
 ];
 
