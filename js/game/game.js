@@ -22,7 +22,7 @@ import { HEIGHT, heightNeeds, sectionsFor } from '../crane/height.js';
 import { Jobs } from './jobs.js';
 import { Radio } from './radio.js';
 import { Autopilot } from './autopilot.js';
-import { Career, loadSettings, saveSettings, loadCareer, newCareer, loadSite, saveSite, clearSite } from './career.js';
+import { Career, loadSettings, saveSettings, loadCareer, newCareer, loadSite, saveSite, clearSite, DIFFICULTY } from './career.js';
 import { HUD } from '../ui/hud.js';
 import { Menus } from '../ui/menus.js';
 
@@ -184,7 +184,7 @@ export class Game {
     if (saved) {
       try { this.buildSite(saved.seed, saved.type, saved); }
       catch (e) { console.error('Save restore failed, starting fresh', e); clearSite(); this.buildSite(randomSeed(), 'tower', null); }
-    } else this.buildSite(randomSeed(), this.firstRun ? 'tower' : Object.keys(SITE_TYPES)[Math.floor(Math.random() * 4)], null);
+    } else { const keys = Object.keys(SITE_TYPES); this.buildSite(randomSeed(), this.firstRun ? 'tower' : keys[Math.floor(Math.random() * keys.length)], null); }
     progress(0.85, 'Erecting the crane…');
     await nextFrame();
     this._resize();
@@ -193,7 +193,7 @@ export class Game {
     progress(1, 'Ready');
   }
 
-  buildSite(seed, type, saved) {
+  buildSite(seed, type, saved, custom = null) {
     this._disposeSite();
     const c = this.career.d;
     if (!saved) {
@@ -206,7 +206,7 @@ export class Game {
     this.seed = seed;
     this.rng = new RNG(seed + ':game:' + (saved ? saved.jobsDone || 0 : 0) + ':' + Date.now() % 1000);
     this.world = new CollisionWorld(8);
-    this.site = new Site(this.scene, this.world, { seed, type, reachMax: model.jib - 2, state: saved?.site, daysWithoutAccident: saved?.site?.daysWithoutAccident });
+    this.site = new Site(this.scene, this.world, { seed, type, reachMax: model.jib - 2, state: saved?.site, daysWithoutAccident: saved?.site?.daysWithoutAccident, custom: saved ? saved.site?.custom : custom });
     // neighbouring blocks under the jib's swing are kept low-rise, so the crane can start small
     this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city, traffic: this.q.traffic, craneR: model.jib + 4, gates: this.site.gates });
     // crane height: only as tall as the work needs right now; it climbs as the buildings rise
@@ -265,6 +265,7 @@ export class Game {
     this.env.northOffset = (hashString(seed) % 628) / 100;
     this._nightOn = undefined;
     this._nightLights(false);
+    this._snowKey = undefined;
     setTimeout(() => this._warmNightShaders(), 1500);
     if (!saved) { c.stats.sites = c.stats.sites || 0; }
   }
@@ -343,13 +344,13 @@ export class Game {
     if (!g.empty) { this.ties = meshFrom(g); this.scene.add(this.ties); }
   }
 
-  newSite(type, seed) {
+  newSite(type, seed, custom = null) {
     this.menus.close();
     this.menus.el.menu.classList.add('hidden');
     const done = this.site && this.site.summary().complete;
     if (done) this.career.d.stats.sites++;
     clearSite();
-    this.buildSite(seed || randomSeed(), type, null);
+    this.buildSite(seed || randomSeed(), type, null, custom);
     this.hasSave = true;
     this.save();
     this.career.save();
@@ -488,6 +489,13 @@ export class Game {
       else this.weather.setMode('fixed', S.weatherMode);
     }
     if (key === 'autoLook') this.trackOn = S.autoLook;
+    this.weather.windMul = (DIFFICULTY[S.difficulty] || DIFFICULTY.normal).wind;
+    if (!key || key === 'difficulty') this.applyUpgrades();
+    if (!key || key === 'joySize') {
+      if (this.hud) this.hud._pipCache = null; // the hook camera re-fits around the new stick size
+      document.documentElement.style.setProperty('--joyk', { small: 0.82, medium: 1, large: 1.2 }[S.joySize] || 1);
+      requestAnimationFrame(() => { for (const st of Object.values(this.input.sticks || {})) st.placeDefault && st.placeDefault(); });
+    }
     const rt = document.getElementById('jlRT'), rb = document.getElementById('jlRB');
     if (rt) { rt.textContent = S.realisticHoist ? '▼ LOWER' : '▲ UP'; rb.textContent = S.realisticHoist ? '▲ HOIST' : '▼ DOWN'; }
     this._updateButtons();
@@ -496,7 +504,7 @@ export class Game {
   applyUpgrades() {
     const C = this.career;
     if (!this.hook) return;
-    this.hook.antiSway = this.cheats.steady ? 3 : C.enabled('antisway') ? 1 : 0;
+    this.hook.antiSway = this.cheats.steady ? 3 : C.enabled('antisway') ? 1 : (DIFFICULTY[this.settings.difficulty] || DIFFICULTY.normal).sway;
     this.hook.laserEnabled = C.enabled('laser');
     this.crane.cab.mug.visible = C.has('mug');
     this.crane.cab.bobble.visible = C.has('bobble');
@@ -603,6 +611,7 @@ export class Game {
   _toppedOut(b) {
     this.career.d.stats.buildings++;
     this.career.unlock('topout');
+    if (b.floors >= 50) this.career.unlock('supertall');
     this.hud.big('TOPPED OUT!', 'ok', 3.5);
     this.audio.fanfare();
     this.career.earn(2500 + b.floors * 120, 3000);
@@ -616,6 +625,9 @@ export class Game {
     if (this.siteCompleteShown || !s.buildings.every((x) => x.done && x.facade >= x.floors)) return;
     this.siteCompleteShown = true;
     this.career.unlock('siteDone');
+    const types = (this.career.d.stats.siteTypes = this.career.d.stats.siteTypes || {});
+    types[s.type] = (types[s.type] || 0) + 1;
+    if (Object.keys(SITE_TYPES).every((k) => types[k])) this.career.unlock('portfolio');
     this.career.earn(10000, 8000);
     setTimeout(() => {
       this.menus.modal('Project complete! 🎉', `<p><b>${s.name}</b> is finished. Every building is topped out, clad and handed over to the fit-out trades.</p><p>Completion bonus: <b>${this.settings.currency}10,000</b>. Time to dismantle the crane and move to the next job.</p>`, [['Stay a while', 'btn ghost', () => {}], ['Next site', 'btn', () => this.menus.newSiteDialog()]]);
@@ -636,7 +648,7 @@ export class Game {
     const data = {
       v: 2, seed: this.seed, type: this.site.type, hour: this.hour, day: this.day, jobsDone: this.jobsDone, weather: this.weather.preset,
       crane: { model: c.model.id, livery: c.livery.id, sections: c.sections, slew: c.slew, trolley: c.trolley, rope: c.rope, target: this.craneTarget, hv: 2 },
-      site: { buildings: this.site.buildings.map((b) => b.serialize()), loads, daysWithoutAccident: this.site.daysWithoutAccident },
+      site: { buildings: this.site.buildings.map((b) => b.serialize()), loads, daysWithoutAccident: this.site.daysWithoutAccident, custom: this.site.custom },
     };
     saveSite(data);
     this.career.save();
@@ -733,6 +745,13 @@ export class Game {
     focus.y = 0;
     this.env.update(this.hour, this.weather, focus, this.activeCam, dt);
     if (this.city.skyline) this.city.setNightTint(_c.setRGB(1, 1, 1).lerp(_c2.set(0x1a2233), this.env.night * 0.85));
+    // snow lying on the ground (only touch the materials when the amount changes)
+    const snowKey = Math.round((this.weather.snowCover || 0) * 50) * 100 + Math.round(this.env.night * 20);
+    if (snowKey !== this._snowKey) {
+      this._snowKey = snowKey;
+      this.city.setSnow(this.weather.snowCover || 0, this.env.night);
+      this.site.setSnow(this.weather.snowCover || 0, this.env.night);
+    }
     this.audio.update(dt, {
       paused: !playing, slew: this.crane.slewVel / this.crane.model.slewMax, trolley: this.crane.trolleyVel / this.crane.model.trolleyMax,
       hoist: this.crane.hoistVel / this.crane.model.hoistFast, load: this.hook.netKg / this.crane.model.maxLoad,
@@ -827,7 +846,7 @@ export class Game {
       // cab head look
       if (this.mode === 'cab') {
         this.look.tYaw = clamp(this.look.tYaw - lk.dx * sens * (this.camera.fov / 62), -2.7, 2.7);
-        this.look.tPitch = clamp(this.look.tPitch - lk.dy * sens * (this.camera.fov / 62), -1.48, 0.8);
+        this.look.tPitch = clamp(this.look.tPitch - lk.dy * sens * (this.camera.fov / 62) * (S.invertLook ? -1 : 1), -1.48, 0.8);
       }
       if (this.trackOn && this.input.lookIdle > 2.5 && this.mode === 'cab' && !this.tutorialHold) {
         const target = (this.hook.load && this.hook.mode === 'suspended' ? this.hook.X : this.hook.saddle).clone();
@@ -862,7 +881,7 @@ export class Game {
       const o = this.orbit;
       if (this.state === 'title') { o.yaw += dt * 0.035; o.pitch = 0.5; o.dist = Math.max(100, crane.jibY * 1.9 + 30); o.target.set(-12, crane.mastTopY * 0.45, 0); }
       else {
-        o.yaw -= lk.dx * 0.005; o.pitch = clamp(o.pitch + lk.dy * 0.004, 0.22, 1.45);
+        o.yaw -= lk.dx * 0.005; o.pitch = clamp(o.pitch + lk.dy * 0.004 * (S.invertLook ? -1 : 1), 0.22, 1.45);
         o.dist = clamp(o.dist * Math.pow(this.input.look.zoom, 0.02 * 60 * dt), 15, 420);
         const ht = this.hook.load ? this.hook.X : this.hook.saddle;
         if (!this.orbitLock) o.target.lerp(_tgt.set(ht.x * 0.6, Math.max(8, ht.y * 0.6), ht.z * 0.6), 1 - Math.exp(-dt * 1.5));

@@ -1,7 +1,7 @@
 // Title screen, pause menu (site / career / upgrades / settings / help), new-site dialog, modals.
 import { fmtMoney, fmtDuration, fmtMass, setUnits, setCurrency } from '../core/util.js';
 import { GRADES, UPGRADES, ACHIEVEMENTS, gradeOf, saveSettings, wipeAll } from '../game/career.js';
-import { SITE_TYPES } from '../world/site.js';
+import { SITE_TYPES, FLOOR_RANGE, LOCATIONS } from '../world/site.js';
 import { CRANE_MODELS } from '../crane/models.js';
 import { randomSeed } from '../core/rng.js';
 import { drawMap } from './map.js';
@@ -19,7 +19,11 @@ const SETTINGS_UI = [
   { key: 'fov', label: 'Field of view', type: 'range', min: 45, max: 80, step: 1, fmt: (v) => v + '°' },
   { key: 'cabSway', label: 'Cab movement', sub: 'The cab rocks slightly with wind gusts and slewing', type: 'toggle' },
   { key: 'showFps', label: 'Show performance stats', type: 'toggle' },
+  { section: 'Gameplay' },
+  { key: 'difficulty', label: 'Difficulty', sub: 'Easy: bigger landing marks, gentler wind, a little sway help, less pay. Hard: tight marks, stronger wind, 30% more pay', type: 'seg', options: [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']] },
   { section: 'Controls' },
+  { key: 'joySize', label: 'Joystick size', type: 'seg', options: [['small', 'Small'], ['medium', 'Med'], ['large', 'Large']] },
+  { key: 'invertLook', label: 'Invert look up/down', sub: 'Drag down to look up, like a flight stick', type: 'toggle' },
   { key: 'realisticHoist', label: 'Realistic hoist lever', sub: 'Push the right stick forward to lower, pull back to hoist — like a real master switch', type: 'toggle' },
   { key: 'swapSticks', label: 'Swap joysticks', sub: 'Hoist on the left, slew & trolley on the right', type: 'toggle' },
   { key: 'stepped', label: 'Stepped master switches', sub: '5-notch speed steps with haptic clicks, like the real thing', type: 'toggle' },
@@ -46,7 +50,7 @@ const SETTINGS_UI = [
   { section: 'World' },
   { key: 'timeMode', label: 'Time of day', type: 'seg', options: [['dynamic', 'Cycle'], ['day', 'Day'], ['night', 'Night'], ['real', 'Clock']] },
   { key: 'dayLength', label: 'Day length', sub: 'Real minutes for a full 24 hours', type: 'seg', options: [[20, '20m'], [40, '40m'], [90, '90m'], [240, '4h']] },
-  { key: 'weatherMode', label: 'Weather', type: 'seg', options: [['dynamic', 'Live'], ['clear', 'Clear'], ['overcast', 'Dull'], ['rain', 'Rain'], ['fog', 'Fog'], ['windy', 'Windy']] },
+  { key: 'weatherMode', label: 'Weather', type: 'seg', options: [['dynamic', 'Live'], ['clear', 'Clear'], ['overcast', 'Dull'], ['rain', 'Rain'], ['fog', 'Fog'], ['windy', 'Windy'], ['snow', 'Snow']] },
   { key: 'autoLights', label: 'Auto floodlights', sub: 'Jib and trolley lights switch on at dusk', type: 'toggle' },
   { key: 'autoClimb', label: 'Auto-climb', sub: 'The crane climbs by itself as the building rises (set the height yourself in Menu → Site)', type: 'toggle' },
   { key: 'units', label: 'Units', type: 'seg', options: [['metric', 'Metric'], ['imperial', 'Imperial']] },
@@ -67,6 +71,7 @@ const HELP = [
   ['Concrete pours', 'Pick up the skip, land it by the mixer so it can be filled, then hold it about a metre above the pour mark. The gang opens the gate. On slab pours the mark slowly moves — track it! Repeat for every skip.'],
   ['Wind', 'Watch the anemometer. Over 50 km/h the site warns you. Over 72 km/h at the jib you are winded off: land the load and wait it out.'],
   ['Safety', 'Never swing loads over people — sound the <b>HORN</b> first so they clear out. Don\'t side-pull (lift when you\'re not directly above). Collisions cost money and reset the site\'s safety board.'],
+  ['Projects', 'Nine kinds of project: city tower, twin towers, residential towers, apartment estate, business park, riverside hotel, multi-storey car park, distribution centre — or let the game surprise you. In <b>New site</b> you also pick the <b>location</b> (city centre, midtown, suburbs, waterfront, docklands, old town) and the <b>building height</b>, from a few floors up to a 70-storey supertall.'],
   ['Crane height', 'The crane starts only as tall as the work needs and climbs as the building rises. A wagon brings mast sections: land each one on the climbing frame cantilever (slew to the frame side and trolley right in), then the climbing gang jacks the crane up a section. Set your own height in <b>Menu → Site → Crane height</b>: raise it, or climb it down a section at a time (you then lift the spare section down to the yard).'],
   ['Keyboard', '<kbd>A</kbd>/<kbd>D</kbd> slew · <kbd>W</kbd>/<kbd>S</kbd> trolley · <kbd>R</kbd>/<kbd>F</kbd> hoist · hold <kbd>Shift</kbd> fine · <kbd>Space</kbd> horn · <kbd>C</kbd> view · <kbd>H</kbd> hook cam · <kbd>T</kbd> track · <kbd>Q</kbd>/<kbd>E</kbd> look · <kbd>X</kbd> e-stop · <kbd>Esc</kbd> menu. Gamepads work too.'],
 ];
@@ -90,7 +95,7 @@ export class Menus {
     const g = this.g;
     if (hasSave && g.site) {
       const s = g.site.summary();
-      this.el.titleSite.innerHTML = `<b>${s.name}</b> · ${s.type}<br>${s.company} · ${s.floorsDone}/${s.floorsTotal} floors built<br>${gradeOf(g.career.d.xp).name} · ${fmtMoney(g.career.money)}`;
+      this.el.titleSite.innerHTML = `<b>${s.name}</b> · ${s.type}${s.location ? ' · ' + s.location : ''}<br>${s.company} · ${s.floorsDone}/${s.floorsTotal} floors built<br>${gradeOf(g.career.d.xp).name} · ${fmtMoney(g.career.money)}`;
       b.appendChild(this._btn('Continue shift', 'btn', () => g.startPlaying()));
     } else {
       this.el.titleSite.innerHTML = 'Climb into the cab, 50 metres up.<br>Sling, swing and land loads, pour concrete<br>and build the skyline — one lift at a time.';
@@ -150,7 +155,7 @@ export class Menus {
   _site(b) {
     const g = this.g, s = g.site.summary();
     b.appendChild(h('h2', '', `${s.name}`));
-    b.appendChild(h('p', '', `${s.type} for <b>${s.company}</b> · crane: ${g.crane.model.name} · ${g.site.daysWithoutAccident} days without an accident`));
+    b.appendChild(h('p', '', `${s.type}${s.location ? ' in the ' + s.location.toLowerCase() : ''} for <b>${s.company}</b> · crane: ${g.crane.model.name} · ${g.site.daysWithoutAccident} days without an accident`));
     const wrap = h('div', 'map-wrap');
     const cv = h('canvas');
     cv.id = 'mapCanvas';
@@ -413,16 +418,57 @@ export class Menus {
   // ---------------------------------------------------------------- dialogs
   newSiteDialog() {
     const g = this.g;
-    const body = h('div', '');
-    body.appendChild(h('p', '', 'Choose the kind of project. Everything is generated from the seed, so you can share a seed with a mate and work the same site.'));
+    const body = h('div', 'new-site');
+    body.appendChild(h('p', '', 'Pick the project, where it is and how tall it goes. Everything else is generated from the seed, so you can share a seed with a mate and work the same site.'));
     const types = h('div', 'site-types');
-    const opts = [['random', '🎲 Surprise me', 'A random project type.'], ...Object.entries(SITE_TYPES).map(([k, v]) => [k, v.icon + ' ' + v.name, v.desc])];
+    const opts = [['random', '🎲 Surprise me', 'Any project, anywhere.'], ...Object.entries(SITE_TYPES).map(([k, v]) => [k, v.icon + ' ' + v.name, v.desc])];
+    // building height: slider of floors for the main building (its left end means "random")
+    const hRow = h('div', 'set-row');
+    hRow.appendChild(h('div', 'lab', 'Building height<small>Floors in the main building; the others scale with it</small>'));
+    const hWrap = h('div', 'ns-height');
+    const range = h('input');
+    range.type = 'range';
+    range.step = '1';
+    const hVal = h('span', 'ns-val');
+    hWrap.append(range, hVal);
+    hRow.appendChild(hWrap);
+    this.newSiteFloors = this.newSiteFloors || {};
+    const showH = () => {
+      const v = +range.value;
+      hVal.textContent = range.disabled || v < +range.min + 1 ? 'Random' : `${v} floor${v > 1 ? 's' : ''}`;
+    };
+    const setRange = () => {
+      const t = this.newSiteType;
+      if (!FLOOR_RANGE[t]) { range.disabled = true; range.min = 0; range.max = 1; range.value = 0; showH(); return; }
+      const [lo, hi] = FLOOR_RANGE[t];
+      range.disabled = false;
+      range.min = lo - 1; // one step left of the minimum = random
+      range.max = hi;
+      range.value = this.newSiteFloors[t] ?? lo - 1;
+      showH();
+    };
+    range.addEventListener('input', () => { if (FLOOR_RANGE[this.newSiteType]) this.newSiteFloors[this.newSiteType] = +range.value; showH(); });
     for (const [k, t, d] of opts) {
       const b = h('button', 'site-type' + (this.newSiteType === k ? ' on' : ''), `<div class="t">${t}</div><div class="d">${d}</div>`);
-      b.addEventListener('click', () => { this.newSiteType = k; for (const c of types.children) c.classList.remove('on'); b.classList.add('on'); });
+      b.addEventListener('click', () => { this.newSiteType = k; for (const c of types.children) c.classList.remove('on'); b.classList.add('on'); setRange(); });
       types.appendChild(b);
     }
     body.appendChild(types);
+    // location
+    const lRow = h('div', 'set-row');
+    lRow.appendChild(h('div', 'lab', 'Location<small>The neighbourhood around the site</small>'));
+    const loc = h('select', 'ns-select');
+    for (const [k, v] of [['auto', 'To suit the project'], ...Object.entries(LOCATIONS)]) {
+      const o = h('option', '', v);
+      o.value = k;
+      if (k === (this.newSiteLoc || 'auto')) o.selected = true;
+      loc.appendChild(o);
+    }
+    loc.addEventListener('change', () => { this.newSiteLoc = loc.value; });
+    lRow.appendChild(loc);
+    body.appendChild(lRow);
+    body.appendChild(hRow);
+    setRange();
     const row = h('div', 'set-row');
     row.appendChild(h('div', 'lab', 'Site seed<small>Leave as is for a random site</small>'));
     const input = h('input');
@@ -438,17 +484,24 @@ export class Menus {
     this.modal('New site', body, [
       ['Cancel', 'btn ghost', () => {}],
       ['Erect the crane', 'btn', () => {
-        const type = this.newSiteType === 'random' ? Object.keys(SITE_TYPES)[Math.floor(Math.random() * 4)] : this.newSiteType;
+        const keys = Object.keys(SITE_TYPES);
+        const type = this.newSiteType === 'random' ? keys[Math.floor(Math.random() * keys.length)] : this.newSiteType;
         const seed = (input.value || randomSeed()).trim().toUpperCase();
+        const fl = +range.value;
+        const custom = {};
+        if (FLOOR_RANGE[this.newSiteType] && fl >= FLOOR_RANGE[this.newSiteType][0]) custom.floors = fl;
+        if (loc.value !== 'auto') custom.location = loc.value;
         if (hasSite && !g.site.summary().complete) {
-          setTimeout(() => this.confirm('Leave this site?', 'Your career, money and upgrades are kept, but this site\'s progress is lost.', 'Leave site', () => g.newSite(type, seed)), 50);
-        } else g.newSite(type, seed);
+          setTimeout(() => this.confirm('Leave this site?', 'Your career, money and upgrades are kept, but this site\'s progress is lost.', 'Leave site', () => g.newSite(type, seed, custom)), 50);
+        } else g.newSite(type, seed, custom);
       }],
-    ]);
+    ], 'wide-box');
   }
 
-  modal(title, bodyNode, buttons) {
+  modal(title, bodyNode, buttons, cls = '') {
     const m = this.el;
+    const box = m.modal.querySelector('.modal-box');
+    if (box) box.className = 'modal-box' + (cls ? ' ' + cls : '');
     m.modalTitle.textContent = title;
     m.modalBody.innerHTML = '';
     if (typeof bodyNode === 'string') m.modalBody.innerHTML = bodyNode; else m.modalBody.appendChild(bodyNode);

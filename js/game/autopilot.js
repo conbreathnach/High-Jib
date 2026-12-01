@@ -16,7 +16,23 @@ export class Autopilot {
     const g = this.g, crane = g.crane, hook = g.hook, jobs = g.jobs;
     const out = { slew: 0, trolley: 0, hoist: 0 };
     const j = jobs.job;
-    if (!j || !jobs.status) { return this._park(out); }
+    if (!j || !jobs.status) { this._stuck = null; return this._park(out); }
+    // never get stuck for good: if a phase hasn't moved on for 2 game-minutes, lift clear and retry;
+    // after 5 minutes, the gang finishes the job by hand
+    const key = j.id + ':' + j.phase + ':' + (j.done ?? '');
+    const waiting = j.phase === 'waitDelivery' || j.phase === 'climbing' || j.phase === 'lowering' || j.phase === 'filling' || crane.climb;
+    if (!this._stuck || this._stuck.key !== key) this._stuck = { key, t: 0 };
+    if (!waiting) this._stuck.t += dt;
+    const st0 = this._stuck;
+    if (st0.t > 300) {
+      st0.t = 0;
+      try { jobs.debugComplete(); } catch (e) { /* ignore */ }
+      return out;
+    }
+    if (st0.t > 120 && (st0.t % 60) < 7) {
+      out.hoist = 1; // lift well clear of whatever it's caught on, then try again
+      return out;
+    }
     const st = jobs.status;
     let T = st.target ? new THREE.Vector3(st.target.x, st.target.y ?? 0, st.target.z) : null;
     let wantY = null; // desired saddle / load-bottom height

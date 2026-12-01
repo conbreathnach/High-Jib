@@ -15,7 +15,21 @@ const CITY_STYLES = {
   midtown: ['brick', 'render', 'precast', 'glass', 'stone', 'cladding', 'terracotta'],
   suburban: ['brick', 'render', 'brickYellow', 'oldbrick', 'cladding'],
   waterfront: ['glass', 'render', 'cladding', 'brick', 'glassGreen', 'terracotta'],
+  industrial: ['cladding', 'precast', 'brickYellow', 'oldbrick', 'cladding'],
+  oldtown: ['oldbrick', 'brick', 'stone', 'render', 'terracotta', 'brickYellow'],
 };
+
+/** Shared by the city and the site: lerp ground materials toward a snowy white. */
+export function setSnowOn(list, cover, night) {
+  for (const [m, k] of list || []) {
+    const c = cover * k;
+    if (!m.userData.base) m.userData.base = m.color.clone();
+    m.color.copy(m.userData.base).lerp(_snowCol, c * 0.75);
+    m.emissive.setRGB(1, 1, 1);
+    m.emissiveIntensity = c * 0.42 * (1 - night * 0.85);
+  }
+}
+const _snowCol = new THREE.Color(0xe8edf3);
 
 function treeGeo(g, x, z, s, rng, y = 0.15) {
   const h = s * rng.range(4.5, 7.5);
@@ -39,7 +53,8 @@ export class City {
     this.group.name = 'city';
     scene.add(this.group);
     this.siteRect = siteRect;
-    this.waterSide = this.type === 'waterfront' ? this.rng.pick(['n', 's', 'e', 'w']) : null;
+    // docklands usually sit on the water too
+    this.waterSide = this.type === 'waterfront' || (this.type === 'industrial' && this.rng.chance(0.75)) ? this.rng.pick(['n', 's', 'e', 'w']) : null;
     this.lamps = [];
     this.redLights = [];
     this.cranes = [];
@@ -93,6 +108,7 @@ export class City {
     // road, pavement or yard surface can ever lose a depth fight against it (that made roads vanish)
     groundMat.depthWrite = false;
     ground.renderOrder = -50;
+    this.groundMat = groundMat;
     this.group.add(ground);
 
     // ---------------- blocks (sidewalk slabs), buildings, parks
@@ -166,20 +182,52 @@ export class City {
         strip('z', S.x1, S.z0, x1, S.z1);
         continue;
       }
-      // pavement slab
-      slab(walkB, x0, z0, x1, z1, 0, WALK, 4);
       const inner = new Rect(x0 + 4, z0 + 4, x1 - 4, z1 - 4);
       const near = dist < 180;
       let kind = 'build';
       const r = rng.next();
       if (this.type === 'suburban') kind = r < 0.16 ? 'park' : r < 0.22 ? 'parking' : 'build';
+      else if (this.type === 'industrial') kind = r < 0.03 ? 'park' : r < 0.15 ? 'parking' : r < 0.34 ? 'containers' : 'build';
+      else if (this.type === 'oldtown') kind = r < 0.08 ? 'park' : r < 0.12 ? 'parking' : r < 0.24 ? 'plaza' : 'build';
       else kind = r < (near ? 0.07 : 0.1) ? 'park' : r < 0.15 ? 'parking' : r < 0.18 ? 'plaza' : 'build';
+      // pavement: a full slab under buildings and plazas; parks, car parks and container yards get a
+      // pavement ring round their own surface instead, so no two ground surfaces are ever stacked
+      // (stacked layers a few cm apart can flicker in the distance on phones with a 16-bit depth buffer)
+      if (kind === 'park' || kind === 'parking' || kind === 'containers') {
+        slab(walkB, x0, z0, x1, inner.z0, 0, WALK, 4);
+        slab(walkB, x0, inner.z1, x1, z1, 0, WALK, 4);
+        slab(walkB, x0, inner.z0, inner.x0, inner.z1, 0, WALK, 4, 'ew');
+        slab(walkB, inner.x1, inner.z0, x1, inner.z1, 0, WALK, 4, 'ew');
+      } else slab(walkB, x0, z0, x1, z1, 0, WALK, 4);
+      if (kind === 'containers') {
+        // a container yard: stacks of shipping containers on a concrete apron (level with the pavement)
+        detail.box(inner.w, WALK, inner.d, inner.cx, WALK / 2, inner.cz, 0x77766f);
+        const cols = [0xb3322a, 0x2f6db5, 0x2e7d4f, 0xd38b1c, 0x7a7f86, 0x8c2f6d, 0xe0e0da];
+        if (this.craneR > 0 && Math.hypot(Math.max(inner.x0, -inner.x1, 0), Math.max(inner.z0, -inner.z1, 0)) < this.craneR) this.nearTop = Math.max(this.nearTop, 11);
+        if (dist > 300) {
+          // far away: each row of stacks is one block (looks the same from the cab, a fraction of the cost)
+          for (let pz = inner.z0 + 3; pz < inner.z1 - 3; pz += 3) {
+            if (rng.chance(0.2)) continue;
+            const n = rng.int(1, 3);
+            detail.box(inner.w - 8, n * 2.6, 2.4, inner.cx, WALK + n * 1.3, pz + 1.2, rng.pick(cols));
+          }
+        } else {
+          for (let px = inner.x0 + 4; px < inner.x1 - 7; px += 7) for (let pz = inner.z0 + 3; pz < inner.z1 - 3; pz += 3) {
+            if (rng.chance(0.25)) continue;
+            const n = rng.int(1, 3);
+            for (let k = 0; k < n; k++) detail.box(6.0, 2.55, 2.4, px + 3, WALK + 1.3 + k * 2.6, pz + 1.2, rng.pick(cols));
+          }
+        }
+        continue;
+      }
       if (kind === 'park' || kind === 'plaza') {
         if (kind === 'park') {
-          slab(grassB, inner.x0, inner.z0, inner.x1, inner.z1, WALK, 0.2, 8);
-          // paths (clearly above the grass, not a hair's breadth)
-          detail.box(inner.w, 0.05, 3, inner.cx, 0.205, inner.cz, 0xc8c0aa);
-          detail.box(3, 0.05, inner.d, inner.cx, 0.205, inner.cz, 0xc8c0aa);
+          // four lawns (raised beds) with a cross of paths between them, all side by side
+          const GT = 0.22, P = 1.5;
+          for (const [ax, bx] of [[inner.x0, inner.cx - P], [inner.cx + P, inner.x1]]) for (const [az, bz] of [[inner.z0, inner.cz - P], [inner.cz + P, inner.z1]]) slab(grassB, ax, az, bx, bz, 0, GT, 8);
+          slab(walkB, inner.cx - P, inner.z0, inner.cx + P, inner.z1, 0, WALK, 4, '');
+          slab(walkB, inner.x0, inner.cz - P, inner.cx - P, inner.cz + P, 0, WALK, 4, '');
+          slab(walkB, inner.cx + P, inner.cz - P, inner.x1, inner.cz + P, 0, WALK, 4, '');
           const n = Math.floor((inner.w * inner.d) / (dist < 350 ? 300 : 700));
           for (let t = 0; t < n; t++) {
             const tx = rng.range(inner.x0 + 2, inner.x1 - 2), tz = rng.range(inner.z0 + 2, inner.z1 - 2);
@@ -191,14 +239,24 @@ export class City {
         } else {
           for (let t = 0; t < 8; t++) treeGeo(trees, rng.range(inner.x0 + 3, inner.x1 - 3), rng.range(inner.z0 + 3, inner.z1 - 3), 1, rng, 0.16);
           detail.cyl(3, 3.2, 0.6, inner.cx, 0.46, inner.cz, 0xa9a59a, 12);
+          // old town squares get a church with a spire (never under the crane's swing)
+          const swing = this.craneR > 0 && Math.hypot(Math.max(inner.x0, -inner.x1, 0), Math.max(inner.z0, -inner.z1, 0)) < this.craneR + 10;
+          if (this.type === 'oldtown' && !swing && rng.chance(0.5)) {
+            const ex = inner.x0 + 8, ez = inner.cz, nave = Math.min(inner.d - 6, 26);
+            detail.box(10, 11, nave, ex + 5, 5.66, ez, 0xa8a196);
+            detail.box(10.6, 0.5, nave + 0.6, ex + 5, 11.3, ez, 0x5a3a2e);
+            detail.box(6, 26, 6, ex + 5, 13.16, ez - nave / 2 - 2, 0x9d968a);
+            detail.cyl(0, 4.4, 14, ex + 5, 33.2, ez - nave / 2 - 2, 0x4b5a52, 4, 0, 0, false, Math.PI / 4);
+          }
         }
         continue;
       }
       if (kind === 'parking') {
-        detail.box(inner.w, 0.04, inner.d, inner.cx, 0.18, inner.cz, 0x3f4144);
+        // asphalt level with the pavement ring (not on top of it); thin bay lines on the asphalt
+        detail.box(inner.w, WALK, inner.d, inner.cx, WALK / 2, inner.cz, 0x3f4144);
         for (let px = inner.x0 + 2; px < inner.x1 - 2; px += 2.7) {
-          detail.box(0.12, 0.03, 5, px, 0.21, inner.z0 + 3.5, 0xe8e6df);
-          detail.box(0.12, 0.03, 5, px, 0.21, inner.z1 - 3.5, 0xe8e6df);
+          detail.box(0.12, 0.02, 5, px, WALK + 0.01, inner.z0 + 3.5, 0xe8e6df);
+          detail.box(0.12, 0.02, 5, px, WALK + 0.01, inner.z1 - 3.5, 0xe8e6df);
           if (rng.chance(0.65)) this._parkedCar(detail, px + 1.35, inner.z0 + 3.5, Math.PI / 2, rng);
           if (rng.chance(0.65)) this._parkedCar(detail, px + 1.35, inner.z1 - 3.5, Math.PI / 2, rng);
         }
@@ -213,7 +271,7 @@ export class City {
         const L = alongX ? sx1 - sx0 : sz1 - sz0;
         let pos = 0;
         while (pos < L - 8) {
-          const lw = Math.min(L - pos, rng.range(14, 36));
+          const lw = Math.min(L - pos, this.type === 'oldtown' ? rng.range(8, 15) : this.type === 'industrial' ? rng.range(26, 50) : rng.range(14, 36));
           const lot = alongX ? new Rect(sx0 + pos, sz0, sx0 + pos + lw, sz1) : new Rect(sx0, sz0 + pos, sx1, sz0 + pos + lw);
           pos += lw;
           this._building(lot, dist, styles, facadeB, detail, trees, rng);
@@ -332,15 +390,18 @@ export class City {
 
     // ---------------- meshes
     const walkMat = new THREE.MeshLambertMaterial({ map: groundTexture('sidewalk', 5), color: 0xffffff });
+    this.snowMats = [[walkMat, 1], [groundMat, 1]];
     const walk = new THREE.Mesh(walkB.build(), walkMat);
     walk.receiveShadow = true;
     this.group.add(walk);
     if (!grassB.empty) {
       const grass = new THREE.Mesh(grassB.build(), new THREE.MeshLambertMaterial({ map: groundTexture('park', 9) }));
+      this.snowMats.push([grass.material, 1]);
       grass.receiveShadow = true;
       this.group.add(grass);
     }
     const road = new THREE.Mesh(roadB.build(), new THREE.MeshLambertMaterial({ map: roadTexture() }));
+    this.snowMats.push([road.material, 0.35]); // ploughed and gritted: only a little slush
     road.receiveShadow = true;
     this.group.add(road);
     const cross = new THREE.Mesh(crossB.build(), new THREE.MeshLambertMaterial({ map: crossingTexture() }));
@@ -408,6 +469,8 @@ export class City {
     if (t === 'downtown') H = rng.chance(0.18 + centre * 0.25) ? rng.range(70, 120 + centre * 130) : rng.range(18, 55);
     else if (t === 'midtown') H = rng.chance(0.08 + centre * 0.1) ? rng.range(50, 95) : rng.range(12, 38);
     else if (t === 'suburban') H = rng.chance(0.05) ? rng.range(20, 35) : rng.range(6, 13);
+    else if (t === 'industrial') H = rng.chance(0.08) ? rng.range(30, 55) : rng.range(8, 16);
+    else if (t === 'oldtown') H = rng.chance(0.04) ? rng.range(24, 34) : rng.range(9, 19);
     else H = rng.chance(0.12) ? rng.range(45, 110) : rng.range(12, 40);
     // keep buildings right next to the site modest so the crane can be seen
     if (dist < 170) H = Math.min(H, rng.range(18, 42));
@@ -460,7 +523,7 @@ export class City {
       if (rng.chance(0.3) && dist < 500) detail.cyl(5, 5, 0.3, rcx, top + 0.3, rcz, 0x4a4c4f, 10);
     }
     // shop fronts at street level for denser cities
-    if (this.type !== 'suburban' && dist < 360 && rng.chance(0.65)) {
+    if (this.type !== 'suburban' && this.type !== 'industrial' && dist < 360 && rng.chance(0.65)) {
       const sc = rng.pick([0xb3322a, 0x2f6db5, 0x2e7d4f, 0x3b3f44, 0xd38b1c, 0x6c3483]);
       const h = 3.8;
       for (const [ax, az, bx, bz] of [[r.x0, r.z0, r.x1, r.z0], [r.x0, r.z1, r.x1, r.z1]]) {
@@ -469,7 +532,7 @@ export class City {
         detail.box(w - 0.2, 0.5, 1.0, (ax + bx) / 2, h + 0.3, zz + (zz === r.z0 ? -0.5 : 0.5), sc);
       }
     }
-    if (this.type === 'suburban' && H < 14 && rng.chance(0.5)) {
+    if ((this.type === 'suburban' && H < 14 && rng.chance(0.5)) || (this.type === 'oldtown' && H < 22 && rng.chance(0.8))) {
       // pitched roof
       const ridge = Math.min(r.w, r.d) * 0.35;
       roofExtra = Math.max(roofExtra, ridge + 0.7);
@@ -716,6 +779,11 @@ export class City {
 
   setNightTint(c) {
     if (this.skyline) this.skyline.material.color.copy(c);
+  }
+
+  /** Snow lying on the ground: fades the ground textures toward white (dimmer at night). */
+  setSnow(cover, night) {
+    setSnowOn(this.snowMats, cover, night);
   }
 
   dispose() {

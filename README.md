@@ -2,7 +2,7 @@
 
 An endless, realistic **tower crane operator simulator** for your phone (and desktop), built to be hosted for free on **GitHub Pages**.
 
-You sit in the cab at the top of a tower crane on a randomly generated construction site: a skyscraper, an apartment estate, a business park or a riverside hotel. The banksman talks you through every lift on the radio. Sling it, take the weight, swing it, land it, slack off, unhook — and watch the building rise floor by floor. When the project tops out, the crane moves to a new site. There are no levels and no ending.
+You sit in the cab at the top of a tower crane on a randomly generated construction site: a skyscraper, twin towers, residential towers, an apartment estate, a business park, a riverside hotel, a multi-storey car park or a distribution centre — in the city centre, midtown, the suburbs, on the waterfront, in the docklands or in the old town. The banksman talks you through every lift on the radio. Sling it, take the weight, swing it, land it, slack off, unhook — and watch the building rise floor by floor. When the project tops out, the crane moves to a new site. There are no levels and no ending.
 
 ## Features
 
@@ -26,7 +26,11 @@ You sit in the cab at the top of a tower crane on a randomly generated construct
 - Wagons deliver materials through one-way gates. Unload them to the laydown or straight up to the deck.
 - Buildings rise stage by stage: rebar cages, then column forms, then poured columns and core, then falsework, plywood deck, rebar mats and the slab pour. Above that come edge protection, climbing screens, scaffolding, builder's hoists, loading bays, facades and roof plant, finishing with a topping-out tree.
 - Safety rules: sound the horn before swinging over people, never side-pull, mind the wind (winded off over 72 km/h), and don't hit things. The site keeps a "days without an accident" board.
-- Scoring: precision, smoothness and speed, with star ratings, pay, XP, 7 operator grades, 24 achievements and an upgrade shop (anti-sway control, hook laser, LED floods, air horn, coffee machine, bobblehead…).
+- Scoring: precision, smoothness and speed, with star ratings, pay, XP, 7 operator grades, 27 achievements and an upgrade shop (anti-sway control, hook laser, LED floods, air horn, coffee machine, bobblehead…).
+
+**Projects and options**
+- Nine project types, six neighbourhoods and a building-height slider (2 to 70 storeys depending on the project) in the New site dialog. Every site is generated from a seed you can share.
+- Difficulty (easy, normal, hard: landing accuracy, wind strength, swing help and pay), joystick size, inverted look, and snow as well as rain, fog, wind and storms.
 
 **The world**
 - A procedural city with textured buildings, shopfronts, streets with markings, traffic that stops at working traffic lights, street lights, parks, a waterfront with boats, other tower cranes on the skyline and seagulls that perch on your jib.

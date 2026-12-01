@@ -11,6 +11,14 @@ export const DEFAULT_SETTINGS = {
   guidance: 2, markers: true, dropMarker: true, units: 'metric', currency: null,
   dayLength: 40, timeMode: 'dynamic', weatherMode: 'dynamic', showFps: false, tutorialDone: false, autoLights: true,
   airHorn: false, autoClimb: true,
+  difficulty: 'normal', joySize: 'medium', invertLook: false,
+};
+
+/** Difficulty: landing accuracy needed, wind strength, help with swing, and pay. */
+export const DIFFICULTY = {
+  easy: { tol: 1.6, wind: 0.55, sway: 0.45, pay: 0.85 },
+  normal: { tol: 1.0, wind: 1.0, sway: 0, pay: 1.0 },
+  hard: { tol: 0.7, wind: 1.3, sway: 0, pay: 1.3 },
 };
 
 export const GRADES = [
@@ -58,6 +66,9 @@ export const ACHIEVEMENTS = [
   { id: 'siteDone', icon: '🎉', name: 'Project Complete', desc: 'Finish every building on a site.' },
   { id: 'climb', icon: '⬆', name: 'Going Up', desc: 'Climb the crane with a new mast section.' },
   { id: 'night', icon: '🌙', name: 'Night Shift', desc: 'Complete a lift between midnight and 5 am.' },
+  { id: 'snow', icon: '❄', name: 'Snow Day', desc: 'Complete a lift while it is snowing.' },
+  { id: 'supertall', icon: '🗼', name: 'Supertall', desc: 'Top out a building of 50 storeys or more.' },
+  { id: 'portfolio', icon: '🗺', name: 'Portfolio', desc: 'Complete a site of every project type.' },
   { id: 'storm', icon: '🌪', name: 'Weathered', desc: 'Get winded off by high winds.' },
   { id: 'glass', icon: '🪟', name: 'Glass Act', desc: 'Deliver 10 fragile loads without damage.' },
   { id: 'horn', icon: '📯', name: 'Heads Up!', desc: 'Sound the horn to clear people below a load.' },
@@ -86,7 +97,7 @@ export function saveSettings(s) { save('settings', s); }
 export function newCareer() {
   return {
     version: 1, money: 2500, xp: 0, created: Date.now(), crane: 'hj150', livery: 'yellow', pendingCrane: null, pendingLivery: null,
-    stats: { lifts: 0, tonnes: 0, concrete: 0, pours: 0, floors: 0, buildings: 0, sites: 0, climbs: 0, playTime: 0, slewDeg: 0, trolleyM: 0, hoistM: 0, best: 99, fiveStars: 0, incidents: 0, collisions: 0, earnings: 0, fragileOK: 0, stars: 0, rated: 0 },
+    stats: { lifts: 0, tonnes: 0, concrete: 0, pours: 0, floors: 0, buildings: 0, sites: 0, climbs: 0, playTime: 0, slewDeg: 0, trolleyM: 0, hoistM: 0, best: 99, fiveStars: 0, incidents: 0, collisions: 0, earnings: 0, fragileOK: 0, stars: 0, rated: 0, siteTypes: {} },
     ach: {}, upgrades: {}, streak5: 0, toggles: { antisway: true, laser: true },
   };
 }

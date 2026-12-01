@@ -325,6 +325,21 @@ export function textTexture(lines, { w = 512, h = 128, bg = '#ffffff', fg = '#11
   return toTex(c, { repeat: false });
 }
 
+/** Soft white dot for snowflakes. */
+export function flakeTexture() {
+  return cached('flake', () => {
+    const N = 32;
+    const [c, ctx] = canvas(N, N);
+    const g = ctx.createRadialGradient(N / 2, N / 2, 0, N / 2, N / 2, N / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.45, 'rgba(255,255,255,0.85)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, N, N);
+    return toTex(c, { repeat: false, aniso: false });
+  });
+}
+
 export function glowTexture() {
   return cached('glow', () => {
     const N = 64;

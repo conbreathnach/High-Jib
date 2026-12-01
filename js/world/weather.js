@@ -1,7 +1,7 @@
 // Weather: wind (with height profile + gusts), clouds, rain, fog, storms, lightning.
 import * as THREE from 'three';
 import { clamp, lerp, damp, TAU } from '../core/util.js';
-import { cloudTexture } from '../core/textures.js';
+import { cloudTexture, flakeTexture } from '../core/textures.js';
 import { RNG } from '../core/rng.js';
 
 export const PRESETS = {
@@ -14,6 +14,7 @@ export const PRESETS = {
   fog:      { label: 'Fog', icon: '🌫', cloud: 0.8, rain: 0, fog: 1, wind: 1.5 },
   windy:    { label: 'Windy', icon: '💨', cloud: 0.45, rain: 0, fog: 0, wind: 12.5 },
   storm:    { label: 'Storm', icon: '⛈', cloud: 1, rain: 1, fog: 0.45, wind: 19.5 },
+  snow:     { label: 'Snow', icon: '🌨', cloud: 0.92, rain: 0, snow: 1, fog: 0.42, wind: 4 },
 };
 const NEXT = {
   clear: [[4, 'clear'], [4, 'fair'], [1, 'windy'], [1, 'fog']],
@@ -25,6 +26,7 @@ const NEXT = {
   fog: [[3, 'cloudy'], [2, 'fair'], [1, 'overcast']],
   windy: [[3, 'fair'], [2, 'cloudy'], [1, 'windy'], [1, 'storm']],
   storm: [[3, 'rain'], [2, 'windy'], [1, 'overcast']],
+  snow: [[4, 'snow'], [2, 'overcast'], [1, 'cloudy']], // only ever chosen, never rolled into
 };
 
 export const WIND_WARN = 14;   // m/s at jib (~50 km/h)
@@ -38,6 +40,8 @@ export class Weather {
     this.preset = opts.preset || this.rng.pick(['clear', 'fair', 'fair', 'cloudy']);
     const p = PRESETS[this.preset];
     this.cloud = p.cloud; this.rain = p.rain; this.fog = p.fog; this.windBase = p.wind;
+    this.snow = p.snow || 0;
+    this.snowCover = this.snow; // how white the ground is (settles while it snows, melts after)
     this.windDir = this.rng.range(0, TAU);
     this.timer = this.rng.range(240, 600);
     this.t = 0;
@@ -61,6 +65,22 @@ export class Weather {
     this.rainLines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xaebdcc, transparent: true, opacity: 0.0, depthWrite: false, fog: true }));
     this.rainLines.frustumCulled = false;
     scene.add(this.rainLines);
+
+    // snowflakes around the camera
+    const SN = 1600;
+    this.snowN = SN;
+    this.flakes = new Float32Array(SN * 3);
+    for (let i = 0; i < SN; i++) {
+      this.flakes[i * 3] = (Math.random() - 0.5) * 70;
+      this.flakes[i * 3 + 1] = Math.random() * 44 - 22;
+      this.flakes[i * 3 + 2] = (Math.random() - 0.5) * 70;
+    }
+    const sgeo = new THREE.BufferGeometry();
+    sgeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SN * 3), 3));
+    this.snowPts = new THREE.Points(sgeo, new THREE.PointsMaterial({ map: flakeTexture(), color: 0xffffff, size: 0.2, sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, fog: true }));
+    this.snowPts.frustumCulled = false;
+    this.snowPts.visible = false;
+    scene.add(this.snowPts);
 
     // clouds
     this.clouds = [];
@@ -91,6 +111,8 @@ export class Weather {
     if (instant) {
       const p = PRESETS[name];
       this.cloud = p.cloud; this.rain = p.rain; this.fog = p.fog; this.windBase = p.wind;
+      this.snow = p.snow || 0;
+      this.snowCover = p.snow ? 1 : 0;
     }
   }
 
@@ -100,7 +122,7 @@ export class Weather {
   speedAt(y) {
     if (this.calm) return 0; // cheat: dead calm
     const prof = Math.pow(Math.max(y, 2) / 10, 0.16);
-    return this.windBase * prof * (1 + this.gust);
+    return this.windBase * prof * (1 + this.gust) * (this.windMul ?? 1);
   }
 
   /** Wind velocity vector at a world position. */
@@ -126,6 +148,9 @@ export class Weather {
     this.cloud = lerp(this.cloud, p.cloud, k);
     this.rain = lerp(this.rain, p.rain, k * 1.4);
     this.fog = lerp(this.fog, p.fog, k);
+    this.snow = lerp(this.snow || 0, p.snow || 0, k * 1.4);
+    // snow settles over a couple of minutes and melts more slowly once it stops
+    this.snowCover = clamp((this.snowCover || 0) + (this.snow > 0.2 ? dt / 90 * this.snow : -dt / 260), 0, 1);
     this.windBase = lerp(this.windBase, p.wind, k * 0.8);
     this.windDir += (Math.sin(this.t * 0.013) * 0.004 + (this.rng.next() - 0.5) * 0.002) * dt * 10;
     // gusts: smooth noise + occasional bursts
@@ -169,6 +194,28 @@ export class Weather {
         }
       }
       this.rainLines.geometry.attributes.position.needsUpdate = true;
+    }
+
+    // snowflakes: drift with the wind, wobble as they fall
+    const sn = this.snow || 0;
+    this.snowPts.visible = sn > 0.02 && !!cameraPos;
+    if (this.snowPts.visible) {
+      this.snowPts.material.opacity = 0.55 + sn * 0.4;
+      const pos = this.snowPts.geometry.attributes.position.array;
+      const wd = this.windDir, ws = this.speedAt(cameraPos.y) * 0.45;
+      const wx = Math.sin(wd) * ws, wz = Math.cos(wd) * ws;
+      const count = Math.floor(this.snowN * (0.3 + sn * 0.7));
+      for (let i = 0; i < this.snowN; i++) {
+        const j = i * 3;
+        const wob = Math.sin(this.t * 1.3 + i * 1.7) * 0.6;
+        let x = this.flakes[j] + (wx + wob) * dt, y = this.flakes[j + 1] - 1.3 * dt, z = this.flakes[j + 2] + (wz + Math.cos(this.t * 1.1 + i) * 0.5) * dt;
+        if (y < -22) { y += 44; x = (Math.random() - 0.5) * 70; z = (Math.random() - 0.5) * 70; }
+        if (x > 35) x -= 70; if (x < -35) x += 70; if (z > 35) z -= 70; if (z < -35) z += 70;
+        this.flakes[j] = x; this.flakes[j + 1] = y; this.flakes[j + 2] = z;
+        if (i < count) { pos[j] = cameraPos.x + x; pos[j + 1] = cameraPos.y + y; pos[j + 2] = cameraPos.z + z; }
+        else { pos[j] = cameraPos.x; pos[j + 1] = -999; pos[j + 2] = cameraPos.z; }
+      }
+      this.snowPts.geometry.attributes.position.needsUpdate = true;
     }
 
     // clouds drift with wind and fade in with cover

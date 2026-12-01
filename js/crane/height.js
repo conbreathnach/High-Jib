@@ -10,7 +10,7 @@ export const HEIGHT = {
   HARD_MIN: 11, // with auto-climb off the crane still climbs before headroom gets this tight
   JIB_CLEAR: 4, // jib and counterweights pass at least this far over anything they slew across
   MIN_SECTIONS: 4,
-  MAX_SECTIONS: 40,
+  MAX_SECTIONS: 58, // tall enough for a 70-storey tower
 };
 
 export const hookMaxAt = (model, n) => BASE_Y + n * model.sectionH + JB - PIVOT_DROP - ROPE_MIN;

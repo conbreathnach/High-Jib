@@ -7,12 +7,28 @@ import { groundTexture, hoardingTexture, textTexture, glowTexture, liveCanvas } 
 import { Building, G_SLAB } from './building.js';
 import { Load } from '../game/loads.js';
 import { Groundworks } from './plant.js';
+import { setSnowOn } from './city.js';
 
 export const SITE_TYPES = {
   tower: { name: 'City Tower', icon: '🏙', desc: 'A 24–40 storey skyscraper with a concrete core. The crane climbs with the building.' },
   estate: { name: 'Apartment Estate', icon: '🏘', desc: 'Three to six mid-rise residential blocks around the crane. Brick, render and pitched roofs.' },
   office: { name: 'Business Park', icon: '🏢', desc: 'Two or three glass office buildings. Steel and concrete frames with big floor plates.' },
   hotel: { name: 'Riverside Hotel', icon: '🏨', desc: 'A slender precast hotel slab beside a low podium block.' },
+  twin: { name: 'Twin Towers', icon: '🌆', desc: 'Two skyscrapers rising side by side, with one crane climbing between them.' },
+  resi: { name: 'Residential Towers', icon: '🏬', desc: 'Three apartment towers with balconies, one on each side of the crane.' },
+  carpark: { name: 'Multi-Storey Car Park', icon: '🅿', desc: 'A wide precast car park: wall panels, stair units and hollow-core planks.' },
+  warehouse: { name: 'Distribution Centre', icon: '🏭', desc: 'A huge steel-framed shed and its office block: steel beams and big deck pours.' },
+};
+
+/** Floor range the building-height slider offers for each project (main building). */
+export const FLOOR_RANGE = {
+  tower: [6, 70], estate: [2, 12], office: [2, 25], hotel: [4, 40],
+  twin: [6, 60], resi: [5, 40], carpark: [2, 12], warehouse: [1, 4],
+};
+
+/** Neighbourhoods the city around a site can be. */
+export const LOCATIONS = {
+  downtown: 'City centre', midtown: 'Midtown', suburban: 'Suburbs', waterfront: 'Waterfront', industrial: 'Docklands', oldtown: 'Old town',
 };
 
 const COMPANIES = ['Northgate Build', 'Summit Construct', 'Ironbridge Group', 'Keystone Civils', 'Harbour & Vale', 'Granite Line', 'Beacon Developments', 'Arc Structures', 'Oakfield Construction', 'Meridian Build', 'Stonebridge Contracting', 'Cardinal Works'];
@@ -21,6 +37,14 @@ const NAMES = {
   estate: ['Willow Park', 'Riverside Gardens', 'Oak Quarter', 'Elm Court', 'Millbrook Village', 'Foxglove Fields', 'Heron Wharf', 'Larkhill'],
   office: ['Gateway Business Park', 'Quayside Campus', 'Kingsway Exchange', 'Atlas Park', 'Station Square', 'Innovation Yard'],
   hotel: ['Riverside Grand', 'The Wharf Hotel', 'Harbour Lights Hotel', 'The Meridian', 'Canal Street Hotel'],
+  twin: ['Gemini Towers', 'The Twins', 'Harbour Gate Towers', 'Castle Quay Twins', 'Meridian Pair'],
+  resi: ['Parkview Towers', 'Riverside Heights', 'The Trio', 'Canal Quarter', 'Hillcrest Rise'],
+  carpark: ['Station Car Park', 'Mill Lane Multi-Storey', 'Park & Ride Central', 'Market Street Car Park'],
+  warehouse: ['Gateway Logistics Hub', 'Portway Distribution Centre', 'Northside Depot', 'Interchange Logistics Park'],
+};
+const AUTO_CITY = {
+  twin: ['downtown', 'downtown', 'waterfront'], resi: ['midtown', 'waterfront', 'suburban', 'oldtown'],
+  carpark: ['midtown', 'downtown', 'oldtown'], warehouse: ['industrial', 'industrial', 'suburban'],
 };
 const SCREEN_COLORS = [0x2b5d8c, 0x2e7d4f, 0xb3322a, 0x3b3f44, 0x1f4e79, 0xd38b1c];
 
@@ -48,7 +72,9 @@ export class Site {
     this.company = rng.pick(COMPANIES);
     this.name = rng.pick(NAMES[this.type]);
     this.rotK = rng.int(0, 3);
-    this.cityType = this.type === 'tower' ? rng.pick(['downtown', 'downtown', 'waterfront', 'midtown']) : this.type === 'estate' ? rng.pick(['suburban', 'suburban', 'midtown', 'waterfront']) : rng.pick(['midtown', 'waterfront', 'downtown']);
+    this.custom = { ...(opts.custom || {}) }; // player's choices for this site: { floors, location }
+    this.cityType = AUTO_CITY[this.type] ? rng.pick(AUTO_CITY[this.type]) : this.type === 'tower' ? rng.pick(['downtown', 'downtown', 'waterfront', 'midtown']) : this.type === 'estate' ? rng.pick(['suburban', 'suburban', 'midtown', 'waterfront']) : rng.pick(['midtown', 'waterfront', 'downtown']);
+    if (this.custom.location && LOCATIONS[this.custom.location]) this.cityType = this.custom.location;
     this.group = new THREE.Group();
     this.group.name = 'site';
     scene.add(this.group);
@@ -140,6 +166,52 @@ export class Site {
         });
         specs[specs.length - 1].name = 'Building ' + specs.length;
       }
+    } else if (this.type === 'twin') {
+      // two towers on the far side of the crane, one either side of its centre line
+      const W = snap(rng.range(20, 24)), D = snap(rng.range(20, 24));
+      const sep = snap(rng.range(5, 8));
+      const style = rng.pick([...glassStyles, 'stone', 'precast']);
+      const tall = rng.int(22, 34);
+      for (const k of [0, 1]) {
+        specs.push({
+          id: id++, name: k ? 'East Tower' : 'West Tower', kind: 'tower', cx: 7.2 + W / 2, cz: (k ? 1 : -1) * (D / 2 + sep / 2), w: W, d: D,
+          floors: k ? Math.max(8, tall - rng.int(2, 6)) : tall, fh: 3.7, style, structure: 'concrete',
+          core: { w: snap(W * 0.32), d: snap(D * 0.32), ox: 0, oz: 0 }, colSpacing: 7, screens: true, hoist: true,
+          level: k ? 0 : rng.int(2, 3), roofType: 'flat', screenColor, platformSide: k, started: k === 0,
+        });
+      }
+    } else if (this.type === 'resi') {
+      // three apartment towers: east, north and south of the crane (the yard is west)
+      const style1 = rng.pick(resStyles), style2 = rng.pick(['render', 'cladding', 'precast', 'terracotta']);
+      for (const k of [0, 1, 2]) {
+        const W = snap(rng.range(15, 19)), D = snap(rng.range(15, 19));
+        const cx = k === 0 ? 8.5 + W / 2 : -3, cz = k === 0 ? snap(rng.range(-3, 3)) : (k === 1 ? 1 : -1) * (9 + D / 2);
+        specs.push({
+          id: id++, name: ['Tower A', 'Tower B', 'Tower C'][k], kind: 'tower', cx, cz, w: W, d: D,
+          floors: rng.int(12, 22) - k * rng.int(0, 3), fh: 3.1, style: k === 1 ? style2 : style1, structure: 'concrete',
+          core: { w: snap(W * 0.3), d: snap(D * 0.34), ox: 0, oz: 0 }, colSpacing: 6.5, screens: true, hoist: k === 0 || rng.chance(0.5), balconies: true,
+          level: k === 0 ? rng.int(1, 3) : 0, roofType: 'flat', screenColor, platformSide: rng.int(0, 1), started: k === 0,
+        });
+      }
+    } else if (this.type === 'carpark') {
+      const W = snap(rng.range(28, 33)), D = snap(rng.range(40, 48));
+      specs.push({
+        id: id++, name: 'Car Park', kind: 'block', cx: 8 + W / 2, cz: snap(rng.range(-3, 3)), w: W, d: D,
+        floors: rng.int(5, 9), fh: 3.0, style: 'precast', structure: 'precast', core: { w: 5, d: 7, ox: 0, oz: 0 }, colSpacing: 7.5,
+        screens: false, hoist: false, scaffold: false, level: rng.int(1, 2), roofType: 'flat', screenColor, platformSide: 1,
+      });
+      const r = Rect.c(-6, rng.sign() * 22, 14, 10);
+      if (fits(r) && !overlapsAny(r, 5)) specs.push({ id: id++, name: 'Pay Kiosk', kind: 'block', cx: r.cx, cz: r.cz, w: 14, d: 10, floors: 2, fh: 3.4, style: rng.pick(['glass', 'brick']), structure: 'concrete', core: null, colSpacing: 5, level: 0, roofType: 'flat', scaffold: false, started: false });
+    } else if (this.type === 'warehouse') {
+      const W = snap(rng.range(32, 37)), D = snap(rng.range(40, 46));
+      specs.push({
+        id: id++, name: 'Warehouse', kind: 'block', cx: 8 + W / 2, cz: snap(rng.range(-2, 2)), w: W, d: D,
+        floors: rng.int(2, 3), fh: 5.2, style: 'cladding', structure: 'steel', core: { w: 4, d: 6, ox: 0, oz: 0 }, colSpacing: 9,
+        screens: false, hoist: false, scaffold: false, level: 0, roofType: 'flat', screenColor, platformSide: 1,
+      });
+      const w = snap(rng.range(16, 21)), d = snap(rng.range(11, 14));
+      const r = Rect.c(-11, rng.sign() * (15 + d / 2), w, d);
+      if (fits(r) && !overlapsAny(r, 6)) specs.push({ id: id++, name: 'Offices', kind: 'office', cx: r.cx, cz: r.cz, w, d, floors: rng.int(3, 5), fh: 3.6, style: rng.pick(glassStyles), structure: 'concrete', core: { w: 4, d: 5, ox: 0, oz: 0 }, colSpacing: 6.5, screens: false, hoist: false, scaffold: true, level: 0, roofType: 'flat', started: false });
     } else {
       // hotel: slab + podium
       const w = snap(rng.range(16, 19)), d = snap(rng.range(38, 46));
@@ -152,6 +224,17 @@ export class Site {
       const pw = snap(rng.range(16, 22)), pd = snap(rng.range(18, 26));
       const r = Rect.c(-8, (rng.sign()) * (12 + pd / 2), pw, pd);
       if (fits(r) && !overlapsAny(r, 5)) specs.push({ id: id++, name: 'Podium', kind: 'block', cx: r.cx, cz: r.cz, w: pw, d: pd, floors: rng.int(2, 3), fh: 4.2, style: rng.pick(['glass', 'stone']), structure: 'steel', core: { w: 4, d: 5 }, colSpacing: 7, level: 0, roofType: 'flat', scaffold: false });
+    }
+
+    // player-chosen height: the main building gets exactly that many floors, the rest scale with it
+    const want = Math.round(this.custom.floors || 0);
+    if (want > 0 && specs.length) {
+      const ratio = want / specs[0].floors;
+      specs.forEach((sp, i) => {
+        // the others scale with it, but never outgrow the height the player asked for
+        sp.floors = i === 0 ? want : Math.max(1, Math.min(want, Math.max(Math.round(want * 0.5), Math.round(sp.floors * ratio))));
+        sp.level = Math.min(sp.level || 0, Math.max(0, sp.floors - 1));
+      });
     }
 
     // site rect (canonical): buildings + yard
@@ -272,6 +355,7 @@ export class Site {
     const conc = new THREE.Mesh(cb.build(), new THREE.MeshLambertMaterial({ map: groundTexture('concrete', 2), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
     conc.receiveShadow = true;
     this.group.add(conc);
+    this.snowMats = [[dirt.material, 1], [gravel.material, 0.85], [conc.material, 0.9]];
   }
 
   _buildHoarding() {
@@ -472,6 +556,8 @@ export class Site {
     this.group.add(this.flood, this.flood.target);
   }
 
+  setSnow(cover, night) { setSnowOn(this.snowMats, cover, night); }
+
   // ---------------------------------------------------------------- loads & stock
   addLoad(load) {
     this.loads.add(load);
@@ -628,7 +714,7 @@ export class Site {
   summary() {
     const total = this.buildings.reduce((a, b) => a + b.floors, 0);
     const done = this.buildings.reduce((a, b) => a + b.level, 0);
-    return { name: this.name, company: this.company, type: SITE_TYPES[this.type].name, floorsDone: done, floorsTotal: total, buildings: this.buildings.length, complete: this.buildings.every((b) => b.done && b.facade >= b.floors) };
+    return { name: this.name, company: this.company, type: SITE_TYPES[this.type].name, location: LOCATIONS[this.cityType] || '', floorsDone: done, floorsTotal: total, buildings: this.buildings.length, complete: this.buildings.every((b) => b.done && b.facade >= b.floors) };
   }
 
   dispose() {

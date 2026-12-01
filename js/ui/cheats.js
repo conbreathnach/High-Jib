@@ -160,7 +160,7 @@ export class CheatMenu {
     this._buttons([['Dawn', () => this._hour(6.3)], ['Noon', () => this._hour(12.5)], ['Sunset', () => this._hour(18.7)], ['Night', () => this._hour(22.5)]]);
     this._toggle('freezeTime', 'Freeze time', 'The clock stops where it is');
     this._label('Weather');
-    this._buttons(['clear', 'cloudy', 'rain', 'fog', 'windy', 'storm'].map((k) => [k[0].toUpperCase() + k.slice(1), () => this._weather(k), g.weather.preset === k ? 'on' : 'ghost']));
+    this._buttons(['clear', 'cloudy', 'rain', 'fog', 'windy', 'storm', 'snow'].map((k) => [k[0].toUpperCase() + k.slice(1), () => this._weather(k), g.weather.preset === k ? 'on' : 'ghost']));
     this._toggle('calm', 'Dead calm', 'No wind at all, even in a storm');
     this._label('Game speed');
     this._buttons([1, 2, 4].map((v) => [`${v}×`, () => { g.timeScale = v; this._toast(v === 1 ? 'Normal speed' : `Fast-forward ${v}×`); this.render(); }, g.timeScale === v ? 'on' : 'ghost']));
@@ -297,7 +297,7 @@ export class CheatMenu {
     const g = this.g;
     g.weather.setMode('fixed', k);
     // keep it: the Settings → Weather option only has some of these, so store the closest
-    g.settings.weatherMode = ['clear', 'overcast', 'rain', 'fog', 'windy'].includes(k) ? k : k === 'cloudy' ? 'overcast' : 'rain';
+    g.settings.weatherMode = ['clear', 'overcast', 'rain', 'fog', 'windy', 'snow'].includes(k) ? k : k === 'cloudy' ? 'overcast' : 'rain';
     saveSettings(g.settings);
     this._toast(`Weather: ${k}`);
     this.render();

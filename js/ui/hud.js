@@ -121,6 +121,12 @@ export class HUD {
       const top = 8 + (this.el.radio.offsetHeight || 54) + 8;
       x = 8 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sl')) || 0);
       y = top;
+      // stay clear of the left joystick and its label (large sticks on short screens)
+      const jb = document.querySelector('#joyL .joy-base');
+      if (jb) {
+        const stickTop = jb.getBoundingClientRect().top - 24;
+        if (stickTop > y + 60 && y + h > stickTop) { h = Math.max(84, stickTop - y); w = h * 1.33; }
+      }
     }
     const rect = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
     this._pipCache = { W, H, large, rect };

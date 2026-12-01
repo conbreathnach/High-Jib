@@ -15,7 +15,7 @@
   --sr: env(safe-area-inset-right, 0px);
   --st: env(safe-area-inset-top, 0px);
   --sb: env(safe-area-inset-bottom, 0px);
-  --joy: clamp(104px, 30vh, 150px);
+  --joy: calc(clamp(104px, 30vh, 150px) * var(--joyk, 1));
   --abtn: clamp(40px, 11.5vh, 52px);
   --fs: clamp(11px, 3.1vh, 14px);
   --mono: ui-monospace, "SF Mono", "Roboto Mono", Menlo, Consolas, monospace;
@@ -296,7 +296,7 @@ kbd { font-family: var(--mono); font-size: 11px; background: rgba(255,255,255,.1
 
 /* ------------------------------------------------ portrait */
 @media (orientation: portrait) {
-  :root { --joy: clamp(110px, 32vw, 150px); --abtn: clamp(40px, 11vw, 50px); --fs: clamp(11px, 3.2vw, 14px); }
+  :root { --joy: calc(clamp(110px, 32vw, 150px) * var(--joyk, 1)); --abtn: clamp(40px, 11vw, 50px); --fs: clamp(11px, 3.2vw, 14px); }
   #radio { width: calc(100vw - 16px - var(--sl) - var(--sr) - 150px); }
   #jobCard { top: calc(var(--st) + 76px); width: calc(100vw - 16px); }
   #statusBar { flex-wrap: wrap; justify-content: flex-end; width: 140px; }
@@ -330,3 +330,15 @@ kbd { font-family: var(--mono); font-size: 11px; background: rgba(255,255,255,.1
 .cheats .cheat-row .cheat-lab { margin: 0; flex: none; }
 .cheats .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid rgba(255,255,255,.4); }
 .cheats .cheat-progress { padding: 8px 10px; border-radius: 10px; background: rgba(255,194,26,.14); border: 1px solid rgba(255,194,26,.35); font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+
+/* new site dialog */
+.new-site .set-row .lab { flex: 1; }
+.ns-select { padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); font: inherit; font-size: 13px; max-width: 52%; }
+.ns-select option { background: #1d2228; }
+.ns-height { display: flex; align-items: center; gap: 8px; flex: none; width: min(52%, 230px); }
+.ns-height input[type=range] { flex: 1; min-width: 0; }
+.ns-height input[type=range]:disabled { opacity: .35; }
+.ns-val { font-family: var(--mono); font-size: 12px; min-width: 66px; text-align: right; color: var(--accent); }
+.modal-box.wide-box { width: min(680px, 94vw); }
+.wide-box .site-types { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+@media (max-height: 430px) { .wide-box .site-type .d { display: none; } .wide-box .site-type.on .d { display: block; } .wide-box .site-type { padding: 8px 10px; } }

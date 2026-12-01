@@ -6,6 +6,7 @@ import { WIND_STOP, WIND_WARN } from '../world/weather.js';
 import { glowTexture } from '../core/textures.js';
 import { HOOK_MASS } from '../crane/hook.js';
 import { planHeight, HEIGHT } from '../crane/height.js';
+import { DIFFICULTY } from './career.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const POUR_RATE = 0.06; // m3/s
@@ -320,8 +321,11 @@ export class Jobs {
   _pay(load, r1, r2, h, extra = 1) {
     const t = load.mass / 1000;
     const dist = Math.abs(r1 - r2) + 20;
-    return Math.round((80 + t * 32 + dist * 1.1 + h * 1.6) * (load.fragile ? 1.35 : 1) * (load.heavy ? 1.3 : 1) * extra);
+    return Math.round((80 + t * 32 + dist * 1.1 + h * 1.6) * (load.fragile ? 1.35 : 1) * (load.heavy ? 1.3 : 1) * extra * this._diff().pay);
   }
+
+  /** Current difficulty settings (landing accuracy, wind, swing help, pay). */
+  _diff() { return DIFFICULTY[this.g.settings.difficulty] || DIFFICULTY.normal; }
 
   _par(fromP, toP, hUp) {
     const c = this.g.crane;
@@ -436,7 +440,18 @@ export class Jobs {
       dest = this._destOnBuilding(b, proto);
     }
     if (!src) proto.dispose(g.scene, g.world);
-    if (!dest) return this._miscJob();
+    if (!dest) {
+      // safety net: if a deck truly has no room for this load, the gang hauls it up the hoist by hand
+      // after a few tries, so a building can never get stuck waiting for a lift that can't happen
+      b._spotFails = (b._spotFails || 0) + 1;
+      if (b._spotFails >= 3) {
+        b._spotFails = 0;
+        g.radio.say(`No room to land the ${LOAD_TYPES[typeId].name.toLowerCase()} on ${b.name} — the gang will take it up the hoist.`, { who: 'Site office' });
+        b.completeNeed(n.index);
+      }
+      return this._miscJob();
+    }
+    b._spotFails = 0;
     const title = `${LOAD_TYPES[typeId].name} → ${dest.label}`;
     if (src) return this._liftJob({ load: src.load, dest, title, onDone, why: b.name });
     // straight off a wagon (only if no other wagon is already on its way)
@@ -854,6 +869,7 @@ export class Jobs {
     if (j.load && j.load.heavy && j.peakRatio > 0.95) C.unlock('heavy');
     const hr = g.hour % 24;
     if (hr < 5) C.unlock('night');
+    if ((g.weather.snow || 0) > 0.5 && j.kind !== 'pour') C.unlock('snow');
     g.audio.cash();
     this.lastDone = { title: j.title, pay, stars, mult: +mult.toFixed(2), par: Math.round(j.par), time: Math.round(s.time), err: s.err, sway: +s.maxSway.toFixed(1), hits: s.minorHits + '/' + s.majorHits, people: s.overPeople, side: s.sidePull, hard: s.hardLanding, over: s.overload };
     g.hud.jobDone({ title: j.title, pay, stars, notes, stats: s, kind: j.kind });
@@ -1027,7 +1043,7 @@ export class Jobs {
     const l = e.load, d = j.dest;
     const err = Math.hypot(l.center.x - d.x, l.center.z - d.z);
     const dy = Math.abs(l.bottomY - d.y);
-    if (dy < 0.4 && err < d.tol) {
+    if (dy < 0.4 && err < d.tol * this._diff().tol) {
       j.stats.err = err;
       j.phase = 'landed';
       j.t = 0;
@@ -1260,7 +1276,7 @@ export class Jobs {
         const near = horiz < 8;
         if (near && j.phase === 'travel') j.phase = 'landing';
         if (!near && j.phase === 'landing') j.phase = 'travel';
-        const sig = g.radio.guide(crane, P, d, dy, 'drop', { tolH: d.tol * 0.6, tolV: 0.35, who: d.kind === 'slot' || d.kind === 'waste' ? undefined : g.radio.deckName });
+        const sig = g.radio.guide(crane, P, d, dy, 'drop', { tolH: d.tol * this._diff().tol * 0.6, tolV: 0.35, who: d.kind === 'slot' || d.kind === 'waste' ? undefined : g.radio.deckName });
         this.crew.deckBanksman.signal = sig;
         this.crew.banksman.signal = sig;
         this.status = { step: hook.mode === 'resting' ? 'Lift it back up' : near ? 'Land the load' : 'Take it to the drop', target: d, targetY: d.y, horiz, dy: P.y - load.dims.h / 2 - d.y, label: d.label };
@@ -1391,7 +1407,7 @@ export class Jobs {
         const bottom = P.y - skip.dims.h / 2;
         const above = bottom - tgt.y;
         const horiz = Math.hypot(P.x - T.x, P.z - T.z);
-        const tolH = tgt.kind === 'bay' ? 1.6 : 0.9;
+        const tolH = (tgt.kind === 'bay' ? 1.6 : 0.9) * this._diff().tol;
         const inPos = hook.mode === 'suspended' && horiz < tolH && above > 0.15 && above < 3.0 && hook.V.length() < 0.8;
         const wantDy = (1.0 - above);
         const sig = g.radio.guide(crane, P, T, wantDy, inPos ? 'pour' : 'drop', { tolH: tolH * 0.7, tolV: 0.9, who: g.radio.deckName });
