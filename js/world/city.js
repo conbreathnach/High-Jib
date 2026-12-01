@@ -33,6 +33,7 @@ export class City {
     this.extent = opts.extent || 720;
     this.trafficMax = opts.traffic || 170;
     this.craneR = opts.craneR || 0; // radius the crane's jib sweeps (crane at the origin)
+    this.gates = opts.gates || []; // site gate positions (world x/z) for pavement crossovers
     this.nearTop = 0; // highest roof (incl. plant / pitched roofs) inside that radius
     this.group = new THREE.Group();
     this.group.name = 'city';
@@ -88,6 +89,10 @@ export class City {
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.02;
     ground.receiveShadow = true;
+    // the ground is the bottom layer of everything: draw it first and let it never write depth, so no
+    // road, pavement or yard surface can ever lose a depth fight against it (that made roads vanish)
+    groundMat.depthWrite = false;
+    ground.renderOrder = -50;
     this.group.add(ground);
 
     // ---------------- blocks (sidewalk slabs), buildings, parks
@@ -104,6 +109,17 @@ export class City {
       // top face only quad
       b.quad(V(x0, y, z1), V(x1, y, z1), V(x1, y, z0), V(x0, y, z0), 0xffffff, [x0 / scale, z1 / scale, x1 / scale, z1 / scale, x1 / scale, z0 / scale, x0 / scale, z0 / scale]);
     };
+    // A raised slab built as sides + one textured top. (A box plus a top quad just above it made two
+    // nearly coplanar surfaces that fought for the same pixels at a distance: the flashing grid.)
+    const slab = (b, x0, z0, x1, z1, y0, y1, scale, sides = 'nsew') => {
+      uvBox(b, x0, z0, x1, z1, y1, scale);
+      const h = (y1 - y0) / scale;
+      if (sides.includes('s')) b.quad(V(x0, y0, z1), V(x1, y0, z1), V(x1, y1, z1), V(x0, y1, z1), 0xffffff, [x0 / scale, 0, x1 / scale, 0, x1 / scale, h, x0 / scale, h]);
+      if (sides.includes('n')) b.quad(V(x1, y0, z0), V(x0, y0, z0), V(x0, y1, z0), V(x1, y1, z0), 0xffffff, [x1 / scale, 0, x0 / scale, 0, x0 / scale, h, x1 / scale, h]);
+      if (sides.includes('e')) b.quad(V(x1, y0, z1), V(x1, y0, z0), V(x1, y1, z0), V(x1, y1, z1), 0xffffff, [z1 / scale, 0, z0 / scale, 0, z0 / scale, h, z1 / scale, h]);
+      if (sides.includes('w')) b.quad(V(x0, y0, z0), V(x0, y0, z1), V(x0, y1, z1), V(x0, y1, z0), 0xffffff, [z0 / scale, 0, z1 / scale, 0, z1 / scale, h, z0 / scale, h]);
+    };
+    const WALK = 0.16; // pavement top
 
     for (let i = 0; i < xs.length; i++) for (let j = 0; j < zs.length; j++) {
       const [x0, x1] = xs[i], [z0, z1] = zs[j];
@@ -112,15 +128,46 @@ export class City {
       const dist = Math.hypot(bcx - cx, bcz - cz);
       if (dist > this.extent + 60) continue;
       const isSite = i === siteXi && j === siteZi;
-      // sidewalk slab
-      walkB.box(x1 - x0, 0.16, z1 - z0, bcx, 0.08, bcz, 0xffffff);
-      uvBox(walkB, x0, z0, x1, z1, 0.161, 4);
-      if (isSite) continue;
-      // kerbs
-      detail.box(x1 - x0, 0.17, 0.25, bcx, 0.085, z0, 0x9c9a94);
-      detail.box(x1 - x0, 0.17, 0.25, bcx, 0.085, z1, 0x9c9a94);
-      detail.box(0.25, 0.17, z1 - z0, x0, 0.085, bcz, 0x9c9a94);
-      detail.box(0.25, 0.17, z1 - z0, x1, 0.085, bcz, 0x9c9a94);
+      // site gates: dropped kerbs and a low crossover through the pavement, so wagons drive over it
+      const gates = isSite ? this.gates : [];
+      const GH = 4.8; // half width of a crossover
+      const cutsAlong = (axis, lo, hi, fixedLo, fixedHi) => gates
+        .filter((gt) => (axis === 'x' ? gt.z >= fixedLo - 6 && gt.z <= fixedHi + 6 && gt.x > lo && gt.x < hi : gt.x >= fixedLo - 6 && gt.x <= fixedHi + 6 && gt.z > lo && gt.z < hi))
+        .map((gt) => (axis === 'x' ? [gt.x - GH, gt.x + GH] : [gt.z - GH, gt.z + GH]))
+        .sort((a, b) => a[0] - b[0]);
+      // kerbs: a lower lip just outside the pavement (never overlapping it), broken at crossovers
+      const kerbRun = (axis, lo, hi, c, cuts) => {
+        let p = lo;
+        const piece = (a, b) => { if (b - a < 0.05) return; if (axis === 'x') detail.box(b - a, 0.13, 0.25, (a + b) / 2, 0.065, c, 0x9c9a94); else detail.box(0.25, 0.13, b - a, c, 0.065, (a + b) / 2, 0x9c9a94); };
+        for (const [a, b] of cuts) { piece(p, a); p = b; }
+        piece(p, hi);
+      };
+      kerbRun('x', x0 - 0.25, x1 + 0.25, z0 - 0.125, cutsAlong('x', x0, x1, z0 - 8, z0 + 8));
+      kerbRun('x', x0 - 0.25, x1 + 0.25, z1 + 0.125, cutsAlong('x', x0, x1, z1 - 8, z1 + 8));
+      kerbRun('z', z0, z1, x0 - 0.125, cutsAlong('z', z0, z1, x0 - 8, x0 + 8));
+      kerbRun('z', z0, z1, x1 + 0.125, cutsAlong('z', z0, z1, x1 - 8, x1 + 8));
+      if (isSite) {
+        // only a pavement ring round the site (the yard inside has its own ground), with crossovers
+        const S = R;
+        const strip = (axis, ax0, az0, ax1, az1) => {
+          const lo = axis === 'x' ? ax0 : az0, hi = axis === 'x' ? ax1 : az1;
+          const cuts = axis === 'x' ? cutsAlong('x', ax0, ax1, az0, az1) : cutsAlong('z', az0, az1, ax0, ax1);
+          let p = lo;
+          const piece = (a, b, top) => {
+            if (b - a < 0.05) return;
+            if (axis === 'x') slab(walkB, a, az0, b, az1, 0, top, 4); else slab(walkB, ax0, a, ax1, b, 0, top, 4);
+          };
+          for (const [a, b] of cuts) { piece(p, a, WALK); piece(Math.max(a, lo), Math.min(b, hi), 0.05); p = Math.min(b, hi); }
+          piece(p, hi, WALK);
+        };
+        strip('x', x0, z0, x1, S.z0);
+        strip('x', x0, S.z1, x1, z1);
+        strip('z', x0, S.z0, S.x0, S.z1);
+        strip('z', S.x1, S.z0, x1, S.z1);
+        continue;
+      }
+      // pavement slab
+      slab(walkB, x0, z0, x1, z1, 0, WALK, 4);
       const inner = new Rect(x0 + 4, z0 + 4, x1 - 4, z1 - 4);
       const near = dist < 180;
       let kind = 'build';
@@ -129,11 +176,10 @@ export class City {
       else kind = r < (near ? 0.07 : 0.1) ? 'park' : r < 0.15 ? 'parking' : r < 0.18 ? 'plaza' : 'build';
       if (kind === 'park' || kind === 'plaza') {
         if (kind === 'park') {
-          grassB.box(inner.w, 0.04, inner.d, inner.cx, 0.18, inner.cz, 0xffffff);
-          uvBox(grassB, inner.x0, inner.z0, inner.x1, inner.z1, 0.201, 8);
-          // paths
-          detail.box(inner.w, 0.03, 3, inner.cx, 0.2, inner.cz, 0xc8c0aa);
-          detail.box(3, 0.03, inner.d, inner.cx, 0.2, inner.cz, 0xc8c0aa);
+          slab(grassB, inner.x0, inner.z0, inner.x1, inner.z1, WALK, 0.2, 8);
+          // paths (clearly above the grass, not a hair's breadth)
+          detail.box(inner.w, 0.05, 3, inner.cx, 0.205, inner.cz, 0xc8c0aa);
+          detail.box(3, 0.05, inner.d, inner.cx, 0.205, inner.cz, 0xc8c0aa);
           const n = Math.floor((inner.w * inner.d) / (dist < 350 ? 300 : 700));
           for (let t = 0; t < n; t++) {
             const tx = rng.range(inner.x0 + 2, inner.x1 - 2), tz = rng.range(inner.z0 + 2, inner.z1 - 2);
@@ -149,10 +195,10 @@ export class City {
         continue;
       }
       if (kind === 'parking') {
-        detail.box(inner.w, 0.02, inner.d, inner.cx, 0.17, inner.cz, 0x3f4144);
+        detail.box(inner.w, 0.04, inner.d, inner.cx, 0.18, inner.cz, 0x3f4144);
         for (let px = inner.x0 + 2; px < inner.x1 - 2; px += 2.7) {
-          detail.box(0.12, 0.02, 5, px, 0.185, inner.z0 + 3.5, 0xe8e6df);
-          detail.box(0.12, 0.02, 5, px, 0.185, inner.z1 - 3.5, 0xe8e6df);
+          detail.box(0.12, 0.03, 5, px, 0.21, inner.z0 + 3.5, 0xe8e6df);
+          detail.box(0.12, 0.03, 5, px, 0.21, inner.z1 - 3.5, 0xe8e6df);
           if (rng.chance(0.65)) this._parkedCar(detail, px + 1.35, inner.z0 + 3.5, Math.PI / 2, rng);
           if (rng.chance(0.65)) this._parkedCar(detail, px + 1.35, inner.z1 - 3.5, Math.PI / 2, rng);
         }

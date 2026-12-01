@@ -14,7 +14,7 @@ import { Site, SITE_TYPES } from '../world/site.js';
 import { Vehicles } from '../world/vehicles.js';
 import { Workers } from '../world/workers.js';
 import { Birds } from '../world/birds.js';
-import { Crane, JB } from '../crane/crane.js';
+import { Crane, JB, CAB_LAYER } from '../crane/crane.js';
 import { CRANE_MODELS, LIVERIES } from '../crane/models.js';
 import { Hook } from '../crane/hook.js';
 import { EYE } from '../crane/cab.js';
@@ -42,6 +42,10 @@ const PERF_STEPS = [
   { prMul: 0.68, pipHz: 6, shadows: 0 },
   { prMul: 0.6, pipHz: 5, shadows: 0 },
 ];
+
+// Cab view is drawn in two passes: the world with a near plane well out from the eye (10x the depth
+// precision, so ground layers never fight), then the cab interior on top with its own close near plane.
+const WORLD_NEAR = 0.5, CAB_NEAR = 0.05, WORLD_MASK = 0b11; // layers 0 (site) + 1 (city)
 
 const TUTORIAL = [
   { text: 'Welcome to the cab — <b>50 metres up</b>. You run this tower crane. The <b>banksman</b> on the ground talks you through every lift on the radio (top left).', next: true },
@@ -87,11 +91,12 @@ export class Game {
     this.perf = { lowT: 0, highT: 0 };
     this._initRenderer();
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 0.05, 4200);
-    this.orbitCam = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 5000);
-    this.hookCam = new THREE.PerspectiveCamera(45, 4 / 3, 0.5, 600);
-    this.camera.layers.enable(1);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, WORLD_NEAR, 4200);
+    this.orbitCam = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 1.0, 5000);
+    this.hookCam = new THREE.PerspectiveCamera(45, 4 / 3, 1.0, 600);
+    this.camera.layers.mask = WORLD_MASK;
     this.orbitCam.layers.enable(1);
+    this.orbitCam.layers.enable(CAB_LAYER);
     this.activeCam = this.orbitCam;
     this.env = new Environment(this.scene, this.renderer, { shadows: this.q.shadows });
     this.weather = new Weather(this.scene, 1, { mode: this.settings.weatherMode === 'dynamic' ? 'dynamic' : 'fixed', preset: this.settings.weatherMode === 'dynamic' ? undefined : this.settings.weatherMode, clouds: this.qName === 'high' ? 22 : this.qName === 'medium' ? 15 : 10 });
@@ -112,14 +117,16 @@ export class Game {
     window.addEventListener('pagehide', () => this.save());
     this.events.on('achievement', (a) => { this.hud.toast(`<div class="sub">ACHIEVEMENT UNLOCKED</div>${a.icon} <b>${a.name}</b><div class="sub">${a.desc}</div>`, 'ach', 4.5); this.audio.fanfare(); });
     this.events.on('promoted', (gr) => { this.hud.big('PROMOTED!', 'ok', 3); this.hud.toast(`You're now a <b>${gr.name}</b>`, 'ok', 5); this.audio.fanfare(); });
-    if (this.debug) window.__hj = this;
+    if (this.debug) { window.__hj = this; window.THREE = THREE; }
   }
 
   _initRenderer() {
     const qName = this.settings.quality === 'auto' ? (this._guessQuality()) : this.settings.quality;
     this.qName = qName;
     this.q = { ...QUALITY[qName] };
-    const r = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: this.q.aa, powerPreference: 'high-performance', stencil: false });
+    // stencil: true asks for a packed depth-stencil buffer, which guarantees 24-bit depth (some phones
+    // hand out a 16-bit depth buffer otherwise, and distant surfaces then flicker through each other)
+    const r = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: this.q.aa, powerPreference: 'high-performance', stencil: true });
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.shadowMap.autoUpdate = false;
@@ -199,7 +206,7 @@ export class Game {
     this.world = new CollisionWorld(8);
     this.site = new Site(this.scene, this.world, { seed, type, reachMax: model.jib - 2, state: saved?.site, daysWithoutAccident: saved?.site?.daysWithoutAccident });
     // neighbouring blocks under the jib's swing are kept low-rise, so the crane can start small
-    this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city, traffic: this.q.traffic, craneR: model.jib + 4 });
+    this.city = new City(this.scene, this.site.rect, { seed: hashString(seed), type: this.site.cityType, extent: this.q.city, traffic: this.q.traffic, craneR: model.jib + 4, gates: this.site.gates });
     // crane height: only as tall as the work needs right now; it climbs as the buildings rise
     const needs = heightNeeds(this.site, this.city);
     const minNow = sectionsFor(model, needs, HEIGHT.START_HEAD);
@@ -217,6 +224,7 @@ export class Game {
     this.craneTarget = saved?.crane?.hv ? (saved.crane.target ?? sections) : sections;
     this.crane.setClimbFrameVisible(true);
     this.crane.cab.setLoadChart(model);
+    this._setupLayers();
     this.crane.cab.head.add(this.camera);
     this.crane.cab.setHookCamTexture(this.pipRT.texture);
     this._craneColliders();
@@ -256,6 +264,12 @@ export class Game {
     this._nightLights(false);
     setTimeout(() => this._warmNightShaders(), 1500);
     if (!saved) { c.stats.sites = c.stats.sites || 0; }
+  }
+
+  /** Cab interior on its own layer (drawn in the cab pass); every light shines in both passes. */
+  _setupLayers() {
+    this.crane.cab.group.traverse((o) => { if (!o.isCamera) o.layers.set(CAB_LAYER); });
+    this.scene.traverse((o) => { if (o.isLight) { o.layers.enable(0); o.layers.enable(CAB_LAYER); } });
   }
 
   _disposeSite() {
@@ -464,6 +478,7 @@ export class Game {
       this.pipRT.setSize(this.q.pip[0], this.q.pip[1]);
       this.perf = { lowT: 0, highT: 0, level: 0 };
       this._resize();
+      if (key === 'quality' && !!this.q.aa !== !!this.renderer.getContextAttributes().antialias) this.hud.toast('Edge smoothing switches over next time you open the game', '', 3.5);
     }
     if (key === 'weatherMode') {
       if (S.weatherMode === 'dynamic') this.weather.setMode('dynamic');
@@ -857,19 +872,42 @@ export class Game {
     r.info.autoReset = false;
     r.info.reset();
     // Shadows only need redrawing when a caster moves (or the sun refits). While the crane is
-    // still, refresh twice a second for workers and slow changes; while moving, at the preset rate.
+    // still, refresh 10 times a second for walking workers; while moving, at the preset rate.
     const moving = this._sceneMoving();
     this.shadowT = (this.shadowT || 0) - dt;
     let shadowUpd = false;
     if (this.env.shadowLevel > 0 && this.env.shadowStrength > 0.01) {
       if (this.env.shadowDirty) { shadowUpd = true; this.env.shadowDirty = false; }
       else if (this.shadowT <= 0) shadowUpd = true;
-      if (shadowUpd) this.shadowT = moving ? (this.env.shadowLevel >= 2 ? 0 : 1 / 30) : 0.5;
+      if (shadowUpd) this.shadowT = moving ? (this.env.shadowLevel >= 2 ? 0 : 1 / 30) : 0.1;
     }
-    r.shadowMap.needsUpdate = shadowUpd;
     const playing = this.state === 'playing' || this.state === 'paused';
     const showPip = playing && this.pipVisible && this.mode !== 'hook';
     const cabMonitor = playing && this.mode === 'cab';
+    // 1) main view. The shadow map is only ever redrawn here, with everything in the scene visible
+    //    (the hook-camera pass hides the trolley, which used to make its shadow blink).
+    r.shadowMap.needsUpdate = shadowUpd;
+    const cam = this.activeCam;
+    if (cam === this.camera) {
+      cam.layers.mask = WORLD_MASK;
+      r.render(this.scene, cam);
+      r.shadowMap.needsUpdate = false;
+      cam.layers.set(CAB_LAYER);
+      cam.near = CAB_NEAR; cam.updateProjectionMatrix();
+      r.autoClear = false;
+      r.clearDepth();
+      r.render(this.scene, cam);
+      r.autoClear = true;
+      cam.layers.mask = WORLD_MASK;
+      cam.near = WORLD_NEAR; cam.updateProjectionMatrix();
+    } else if (cam === this.hookCam) {
+      // full-screen hook view: the hoist ropes start right at the lens and filled the view with a black X
+      for (const rp of this.hook.ropes) rp.visible = false;
+      r.render(this.scene, cam);
+      for (const rp of this.hook.ropes) rp.visible = true;
+    } else r.render(this.scene, cam);
+    r.shadowMap.needsUpdate = false;
+    // 2) hook camera into its render target (shown in the corner and on the cab monitor)
     this.pipT -= dt;
     if ((showPip || cabMonitor) && this.pipT <= 0) {
       this.pipT = showPip && moving ? 1 / this.q.pipHz : 0.25;
@@ -881,7 +919,6 @@ export class Game {
       for (const rp of this.hook.ropes) rp.visible = true;
       this.crane.trolleyGroup.visible = true;
     }
-    r.render(this.scene, this.activeCam);
     const rect = this.hud.pipRect(this.pipLarge);
     this.pipRectNow = rect;
     this.hud.placePip(rect, showPip);
@@ -907,16 +944,23 @@ export class Game {
     const fps = p.frames / p.time;
     p.frames = 0; p.time = 0;
     p.level = p.level || 0;
-    if (fps < 47 && p.level < PERF_STEPS.length - 1 && p.cool <= 0 && !p.stuck) {
+    p.best = p.best || 0; // best level this device has proven it can hold
+    p.sinceUp = (p.sinceUp ?? 1e9) + 2;
+    // step down after two slow windows in a row (one hitch shouldn't cost quality), or at once if awful
+    p.badN = fps < 47 ? (p.badN || 0) + 1 : 0;
+    if ((fps < 32 || p.badN >= 2) && p.level < PERF_STEPS.length - 1 && p.cool <= 0 && !p.stuck) {
       // a frame-capped device (e.g. phone power-saving at 30 fps) won't speed up: stop degrading
       if (p.lastFps && fps < p.lastFps * 1.08) p.noGain = (p.noGain || 0) + 1; else p.noGain = 0;
       if (p.noGain >= 2) { p.stuck = true; return; }
       p.lastFps = fps;
+      // dropping straight back after stepping up means that level is too much: never try it again
+      // (stepping back and forth made shadows and sharpness flash on and off)
+      if (p.sinceUp < 24) p.best = p.level + 1;
       this._applyPerfLevel(p.level + 1);
-      p.cool = 3; p.good = 0;
+      p.cool = 4; p.good = 0; p.badN = 0;
     } else if (fps > 58) {
       p.good = (p.good || 0) + 2;
-      if (p.good >= 14 && p.level > 0 && p.cool <= 0) { this._applyPerfLevel(p.level - 1); p.good = 0; p.cool = 12; }
+      if (p.good >= 16 && p.level > p.best && p.cool <= 0) { this._applyPerfLevel(p.level - 1); p.good = 0; p.cool = 12; p.sinceUp = 0; }
     } else p.good = 0;
   }
 

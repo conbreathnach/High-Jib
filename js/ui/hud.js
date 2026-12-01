@@ -191,6 +191,22 @@ export class HUD {
     this._updateArrow(g);
   }
 
+  /** Screen rects of the HUD panels (layout reads are costly on phones: refreshed every 45 frames). */
+  _panelRects() {
+    this._prT = (this._prT || 0) - 1;
+    if (this._prT > 0 && this._pr) return this._pr;
+    this._prT = 45;
+    const out = [];
+    for (const id of ['radio', 'jobCard', 'statusBar', 'lmi', 'pip', 'actionBar', 'tutorial']) {
+      const e = document.getElementById(id);
+      if (!e || e.offsetParent === null || e.classList.contains('hidden')) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+    this._pr = out;
+    return out;
+  }
+
   _showArrow(on) {
     if (this._arrowOn === on) return;
     this._arrowOn = on;
@@ -233,10 +249,19 @@ export class HUD {
     let dx = x - W / 2, dy = y - H / 2;
     if (behind) { dx = -dx; dy = -dy; if (Math.abs(dy) < 1) dy = 1; }
     const ang = Math.atan2(dy, dx);
-    const m = 46;
-    const sx = (W / 2 - m) / Math.max(1e-3, Math.abs(Math.cos(ang))), sy = (H / 2 - m) / Math.max(1e-3, Math.abs(Math.sin(ang)));
-    const s = Math.min(sx, sy);
-    const ax = W / 2 + Math.cos(ang) * s, ay = H / 2 + Math.sin(ang) * s;
+    // keep the arrow inside the open part of the screen: below the job card, above the button bar and
+    // the joysticks (it used to sit on top of the VIEW button on small phones)
+    const mSide = 50, mTop = 96, mBottom = Math.min(H * 0.42, Math.max(110, H * 0.3));
+    const sn = Math.sin(ang);
+    const sx = (W / 2 - mSide) / Math.max(1e-3, Math.abs(Math.cos(ang))), sy = (H / 2 - (sn > 0 ? mBottom : mTop)) / Math.max(1e-3, Math.abs(sn));
+    let s = Math.min(sx, sy);
+    let ax = W / 2 + Math.cos(ang) * s, ay = H / 2 + Math.sin(ang) * s;
+    // slide it in along the same direction until it's clear of every HUD panel
+    const rects = this._panelRects();
+    for (let k = 0; k < 40 && rects.some((r) => ax > r.left - 26 && ax < r.right + 26 && ay > r.top - 26 && ay < r.bottom + 26); k++) {
+      s -= 8;
+      ax = W / 2 + Math.cos(ang) * s; ay = H / 2 + Math.sin(ang) * s;
+    }
     const tr = `translate(${Math.round(ax)}px, ${Math.round(ay)}px)`;
     if (tr !== this._arrowTr) { this._arrowTr = tr; a.style.transform = tr; }
     const rot = `rotate(${(ang + Math.PI / 2).toFixed(2)}rad)`;

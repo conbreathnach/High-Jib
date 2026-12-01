@@ -129,7 +129,7 @@ export class Hook {
     scene.add(this.legHooks);
 
     // drop marker (vertical projection of hook / load on the surface below)
-    this.dropMarker = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: softCircleTexture(), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -2, color: 0x000000 }));
+    this.dropMarker = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: softCircleTexture(), transparent: true, depthWrite: false, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, color: 0x000000 }));
     this.dropMarker.rotation.x = -Math.PI / 2;
     this.dropMarker.renderOrder = 2;
     scene.add(this.dropMarker);
@@ -472,10 +472,13 @@ export class Hook {
     this.groundY = top.y;
     const hAbove = bottom - top.y;
     const size = load ? Math.max(load.dims.w, load.dims.d) * 1.1 : 1.2;
-    this.dropMarker.visible = this.markerEnabled && hAbove > 0.15 && hAbove < 90;
+    // fade in/out with height instead of switching at a threshold (which flickered while hovering at it)
+    const fade = clamp((hAbove - 0.1) / 0.35, 0, 1) * clamp((90 - hAbove) / 10, 0, 1);
+    const op = clamp(0.65 - hAbove * 0.008, 0.18, 0.65) * fade;
+    this.dropMarker.visible = this.markerEnabled && op > 0.01;
     this.dropMarker.position.set(src.x, top.y + 0.03, src.z);
     this.dropMarker.scale.set(size, size, 1);
-    this.dropMarker.material.opacity = clamp(0.65 - hAbove * 0.008, 0.18, 0.65);
+    this.dropMarker.material.opacity = op;
     this.laser.visible = this.laserEnabled && hAbove > 0.3;
     this.laser.position.set(this.saddle.x, (load ? this.world.topAt(this.saddle.x, this.saddle.z, bottom, load).y : top.y) + 0.05, this.saddle.z);
     this.laser.rotation.z = -crane.slew;
@@ -490,6 +493,13 @@ export class Hook {
     const taut = this.mode === 'suspended' || this.slingsTaut;
     const camD = camPos ? camPos.distanceTo(saddle) : 20;
     const col = _col;
+    // sag eases toward its target: right at the taut/slack boundary the physics can flip state from one
+    // step to the next, and an instant sag made the chains flicker between straight and drooping
+    const now = performance.now();
+    const rdt = Math.min(0.1, Math.max(0, (now - (rig._sagT || now)) / 1000));
+    rig._sagT = now;
+    if (!rig._sag || rig._sag.length !== legs.length) rig._sag = legs.map(() => 0);
+    let li = 0;
     if (rig.kind === 'none' || legs.length === 0) {
       this.master.visible = false;
     } else {
@@ -502,8 +512,11 @@ export class Hook {
         const end = _tmp.copy(lp).applyQuaternion(q).add(load.center);
         const start = _x.copy(saddle).addScaledVector(this.u, -0.1);
         const D = start.distanceTo(end);
-        let sag = 0;
-        if (!taut && rig.legLen > D) sag = Math.min(rig.legLen * 0.45, Math.sqrt((3 * D * (rig.legLen - D)) / 8) * 1.3);
+        let want = 0;
+        if (!taut && rig.legLen > D) want = Math.min(rig.legLen * 0.45, Math.sqrt((3 * D * (rig.legLen - D)) / 8) * 1.3);
+        const k = li++;
+        rig._sag[k] += (want - rig._sag[k]) * Math.min(1, rdt * 9);
+        const sag = rig._sag[k];
         // sample curve
         const N = sag > 0.01 ? 8 : 1;
         const pts = _pts;

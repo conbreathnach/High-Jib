@@ -12,6 +12,8 @@ export const PIVOT_DROP = 0.78; // sheave bottom below jib chord
 export const BASE_Y = 0.2;
 export const ROPE_MIN = 2.5; // hook block can't come closer to the trolley than this
 export const CW_DROP = 2.2; // counterweights hang this far below the jib chords
+export const SHADOW_LAYER = 3; // shadow-only stand-in geometry (never drawn on screen)
+export const CAB_LAYER = 2; // cab interior: drawn in its own pass with a close near plane
 
 function rampVel(v, target, acc, dec, dt) {
   // accelerate toward target if |target| > |v| in same direction, otherwise decelerate
@@ -137,8 +139,10 @@ export class Crane {
     // mast (instanced sections)
     const secGeo = buildMastSection(M, col);
     this.mast = new THREE.InstancedMesh(secGeo, Materials.vc, this.maxSections + 2);
-    this.mast.castShadow = true;
-    this.mast.receiveShadow = true;
+    // the lattice is thinner than a shadow texel: chunky stand-ins cast its shadow instead (see
+    // _buildShadowProxies); it doesn't receive shadows either, or the stand-ins would darken it
+    this.mast.castShadow = false;
+    this.mast.receiveShadow = false;
     this.mast.frustumCulled = false;
     this.root.add(this.mast);
     this._updateMast();
@@ -164,7 +168,7 @@ export class Crane {
     this._buildJib(s, col);
     this._buildCounterJib(s, col, steel, grate, galv);
     if (M.type === 'hammerhead') this._buildTowerHead(s, col);
-    this.structure = meshFrom(s);
+    this.structure = meshFrom(s, Materials.vc, { cast: false, receive: false });
     this.slewGroup.add(this.structure);
 
     // winch drum (rotating)
@@ -216,6 +220,7 @@ export class Crane {
 
     // lights
     this._buildLights();
+    this._buildShadowProxies();
 
     // crane name board
     const board = textTexture([{ text: M.name.split(' ').slice(0, 2).join(' '), font: 'bold 64px Arial', color: '#fff' }], { w: 512, h: 128, bg: '#1d2228', accent: '#' + new THREE.Color(L.main).getHexString() });
@@ -229,7 +234,10 @@ export class Crane {
     this.slewGroup.add(bm2);
 
     this._buildLoadBoards();
-    this.root.traverse((o) => { if (o.isMesh && o.material === Materials.vc) { o.castShadow = true; o.receiveShadow = true; } });
+    // solid parts cast and receive; the lattice and its stand-ins were set up explicitly
+    const own = new Set([this.mast, this.structure, this.mastShadow, this.slewShadow]);
+    this.climbFrame.traverse((o) => own.add(o));
+    this.root.traverse((o) => { if (o.isMesh && o.material === Materials.vc && !own.has(o)) { o.castShadow = true; o.receiveShadow = true; } });
     this.cab.group.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
     this.updateVisuals(0);
   }
@@ -445,7 +453,18 @@ export class Crane {
     // hydraulic rams
     for (const sz of [-1, 1]) g.cyl(0.1, 0.1, 3.2, w - 0.2, -H + 2.0, sz * (w - 0.25), 0x9aa0a5, 8);
     const grp = new THREE.Group();
-    grp.add(meshFrom(g));
+    grp.add(meshFrom(g, Materials.vc, { cast: false, receive: false }));
+    // shadow stand-in: chunky posts, rings and the decks (the real bars would alias and flicker)
+    const T = 0.3, sp = new GeoBuilder();
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) sp.box(T, H - 0.2, T, sx * w, -H / 2 - 0.1, sz * w, 0x777777);
+    for (const y of [-H + 0.2, -H / 2, -0.4]) {
+      sp.box(2 * w, T, T, 0, y, w, 0x777777); sp.box(2 * w, T, T, 0, y, -w, 0x777777);
+      sp.box(T, T, 2 * w, w, y, 0, 0x777777); sp.box(T, T, 2 * w, -w, y, 0, 0x777777);
+    }
+    sp.box(2 * w + 1.4, 0.1, 2 * w + 1.4, 0, -H / 2 - 0.05, 0, 0x777777);
+    sp.box(3.6, 0.12, 2.6, w + 2.3, yl, 0, 0x777777);
+    sp.box(5.2, 0.3, 0.3, w + 2.6, -0.25, 0, 0x777777);
+    grp.add(this._shadowOnly(meshFrom(sp)));
     // landing spot (world-fixed direction +X), top of the lower cantilever deck
     this.climbLanding = new THREE.Vector3(w + 2.3, yl + 0.04, 0);
     return grp;
@@ -524,6 +543,60 @@ export class Crane {
 
   setClimbFrameVisible(v) { this.climbFrame.visible = v; }
 
+  _shadowOnly(m) {
+    m.castShadow = true;
+    m.receiveShadow = false;
+    m.layers.set(SHADOW_LAYER);
+    return m;
+  }
+
+  /**
+   * Shadow stand-ins for the lattice (shadow pass only). Real chords and bracing are 5-20 cm thick, less
+   * than one shadow-map texel, so their shadow broke up into a crawling, flashing grid. These chunky
+   * chords, girts and blocks rasterise cleanly and still read as a lattice crane's shadow.
+   */
+  _buildShadowProxies() {
+    const M = this.model, T = 0.32, c = 0x777777;
+    // mast: one instance per section (four corner chords + a girt ring), kept in step by _updateMast
+    const a = M.mastW / 2 - 0.08, H = M.sectionH;
+    const ms = new GeoBuilder();
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) ms.box(T, H, T, sx * a, H / 2, sz * a, c);
+    for (const [w, d, x, z] of [[2 * a, T, 0, a], [2 * a, T, 0, -a], [T, 2 * a, a, 0], [T, 2 * a, -a, 0]]) ms.box(w, T, d, x, 0.3, z, c);
+    this.mastShadow = this._shadowOnly(new THREE.InstancedMesh(ms.build(), Materials.vc, this.maxSections + 2));
+    this.mastShadow.frustumCulled = false;
+    this.root.add(this.mastShadow);
+    this._updateMast();
+    // slewing assembly: slewing unit, cab, jib chords + rungs, counter-jib beams + rungs, ballast, winch
+    const sp = new GeoBuilder();
+    const y1 = JB;
+    sp.box(2.7, 0.6, 2.7, 0, 0.88, 0, c);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) sp.box(T, y1 - 1.15, T, sx * a, (1.15 + y1) / 2, sz * a, c);
+    sp.box(3.6, 0.12, 3.4, 0, y1 - 0.25, 0.1, c);
+    sp.box(1.56, 2.2, 2.3, M.mastW / 2 + 0.95, JB - 2.55 + 1.1, -1.25, c); // cab
+    const x = M.jibW / 2, Ln = M.jib, z0 = -1.0, z1 = -(1.0 + Ln);
+    sp.box(T, T, Ln, -x, JB, (z0 + z1) / 2, c);
+    sp.box(T, T, Ln, x, JB, (z0 + z1) / 2, c);
+    sp.box(T * 0.9, T * 0.9, Ln - 1.6, 0, JB + M.jibH, (z0 + z1 + 1.6) / 2, c);
+    for (let z = z0 - 2.5; z > z1 + 0.5; z -= 5) sp.box(M.jibW, T * 0.8, T * 0.8, 0, JB, z, c);
+    const CL = M.counterJib, cz0 = 1.0, cz1 = 1.0 + CL;
+    for (const sx of [-1, 1]) sp.box(0.34, 0.55, CL, sx * 0.98, JB + 0.25, (cz0 + cz1) / 2, c);
+    for (let z = cz0 + 0.5; z < cz1; z += 2) sp.box(1.95, T * 0.8, T * 0.8, 0, JB + 0.08, z, c);
+    const n = M.counterweights;
+    sp.box(2.3, 2.7, n * 0.6, 0, JB - 0.75, cz1 - 0.45 - (n - 1) * 0.3, c);
+    sp.box(2.5, 0.9, 1.4, 0, JB + 1.05, cz0 + CL * 0.42, c);
+    if (M.type === 'hammerhead') {
+      const apexY = JB + M.jibH + 8.8, base = JB + M.jibH;
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) sp.barXYZ(sx * 0.85, base, sz * 0.85, sx * 0.15, apexY, sz * 0.15, T, c);
+      sp.barXYZ(0, apexY, -0.1, 0, JB + M.jibH, -(1 + M.jib * 0.64), 0.24, c);
+      sp.barXYZ(0, apexY, -0.1, 0, JB + M.jibH, -(1 + M.jib * 0.3), 0.24, c);
+      for (const sx of [-1, 1]) sp.barXYZ(sx * 0.15, apexY, 0.1, sx * 0.95, JB + 0.5, cz1 - 2.2, 0.24, c);
+    } else {
+      for (const sx of [-1, 1]) sp.barXYZ(sx * 0.9, JB + M.jibH, 0.6, sx * 0.95, JB + 0.5, cz0 + CL * 0.55, 0.24, c);
+    }
+    this.slewShadow = this._shadowOnly(meshFrom(sp));
+    this.slewGroup.add(this.slewShadow);
+  }
+
   /** World position of the climbing-frame landing platform (for mast section delivery). */
   climbLandingWorld(out) {
     return out.copy(this.climbLanding).add(new THREE.Vector3(0, this.mastTopY, 0)).add(this.origin);
@@ -563,6 +636,11 @@ export class Crane {
     }
     this.mast.count = count;
     this.mast.instanceMatrix.needsUpdate = true;
+    if (this.mastShadow) {
+      for (let i = 0; i < count; i++) { this.mast.getMatrixAt(i, m); this.mastShadow.setMatrixAt(i, m); }
+      this.mastShadow.count = count;
+      this.mastShadow.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ------------------------------------------------------------------ simulation
@@ -671,9 +749,9 @@ export class Crane {
       l.bulb.material.color.setRGB(on > 0.5 ? 1 : 0.35, 0.12, 0.08);
     }
     const flood = this.lightsOn ? 1 : 0;
-    this.spot.intensity = flood * 70;
+    this.spot.intensity = flood * 34; // a bright pool round the hook, not a white-out
     for (const g of this.floodGlows) { g.material.opacity = flood * 0.9; g.visible = flood > 0.01; }
-    this.cab.interior.intensity = night > 0.4 ? 2.2 * night : 0;
+    this.cab.interior.intensity = night > 0.4 ? 0.22 * night : 0; // dim cab light: the frame sits 0.5 m from it
     this.cab.update(dt, this);
   }
 

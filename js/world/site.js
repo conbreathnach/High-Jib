@@ -257,7 +257,9 @@ export class Site {
       gb.quad(V(wr.x0, y, wr.z1), V(wr.x1, y, wr.z1), V(wr.x1, y, wr.z0), V(wr.x0, y, wr.z0), 0xffffff, [wr.x0 / scale, wr.z1 / scale, wr.x1 / scale, wr.z1 / scale, wr.x1 / scale, wr.z0 / scale, wr.x0 / scale, wr.z0 / scale]);
     };
     gq(new Rect(c.x0 - 4.5, -26, c.x0 + 17, 26), 0.05, 6);
-    const gravel = new THREE.Mesh(gb.build(), new THREE.MeshLambertMaterial({ map: groundTexture('gravel', 7) }));
+    // gravel and the concrete pads sit a few cm above the dirt; polygon offset makes them win the depth
+    // test outright at any distance instead of flickering against it
+    const gravel = new THREE.Mesh(gb.build(), new THREE.MeshLambertMaterial({ map: groundTexture('gravel', 7), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
     gravel.receiveShadow = true;
     this.group.add(gravel);
     const cb = new GeoBuilder({ uv: true });
@@ -267,7 +269,7 @@ export class Site {
     };
     for (const s of this.slots) cq(s.c.expand(0.6), 0.07, 8);
     for (const p of [this.c.skipStand, this.c.wasteArea]) cq(Rect.c(p.x, p.z, 6, 6), 0.07, 8);
-    const conc = new THREE.Mesh(cb.build(), new THREE.MeshLambertMaterial({ map: groundTexture('concrete', 2) }));
+    const conc = new THREE.Mesh(cb.build(), new THREE.MeshLambertMaterial({ map: groundTexture('concrete', 2), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
     conc.receiveShadow = true;
     this.group.add(conc);
   }
@@ -551,6 +553,8 @@ export class Site {
     const out = [];
     for (const l of this.loads) {
       if (l.state === 'truck' || l.state === 'onTruck' || l.attached) continue;
+      // a mast section mid-climb (on the frame) belongs to the climb, which restarts after a reload
+      if (l.typeId === 'mastSection' && l.state !== 'stock') continue;
       out.push({ t: l.typeId, x: +l.center.x.toFixed(2), y: +(l.center.y - l.dims.h / 2).toFixed(2), z: +l.center.z.toFixed(2), yaw: +l.yaw.toFixed(3), m: l.mass, s: l.state, b: l.building ? l.building.id : 0, v: l.volume || 0, o: l.opt });
     }
     return out;
@@ -614,7 +618,10 @@ export class Site {
       pos.needsUpdate = true;
     }
     for (const s of this.siteLights) { s.material.opacity = night * 0.9; s.visible = night > 0.01; }
-    this.flood.intensity = night > 0.35 ? 2600 * night : 0;
+    // work lighting: about a third of daylight across the yard (it used to be ~20x the sun and blew out)
+    // ramps up through dusk rather than snapping on
+    const k = Math.min(1, Math.max(0, (night - 0.3) / 0.25));
+    this.flood.intensity = 44 * night * k * k * (3 - 2 * k);
   }
 
   /** Summary for UI. */

@@ -70,7 +70,7 @@ export function buildCab(livery) {
 
   // ---- front frame
   for (const sx of [-1, 1]) g.box(0.06, HT, 0.06, sx * (W - 0.03), HT / 2, ZF + 0.03, frame);
-  g.box(2 * W, 0.05, 0.06, 0, 0.92, ZF + 0.03, frame);
+  // (no cross bar: one tall front pane keeps the operator's main sightline, down to the hook, clear)
   g.box(2 * W, 0.08, 0.08, 0, HT - 0.04, ZF + 0.04, frame);
   // ---- side frames
   for (const sx of [-1, 1]) {
@@ -164,8 +164,7 @@ export function buildCab(livery) {
     glassB.add(geo, _pm, 0xffffff);
     if (rain) rainB.add(geo, _pm, 0xffffff);
   };
-  pane(2 * W - 0.06, HT - 0.95, 0, 0.92 + (HT - 0.92) / 2, ZF + 0.01);           // front upper
-  pane(2 * W - 0.06, 0.88, 0, 0.46, ZF + 0.01);                                  // front lower
+  pane(2 * W - 0.06, HT - 0.06, 0, HT / 2, ZF + 0.01);                            // front (one tall pane)
   pane(2 * W - 0.06, -0.62 - ZF, 0, 0.085, (ZF - 0.62) / 2, 0, -Math.PI / 2, false); // floor
   pane(2 * W - 0.06, -ZF - 0.05, 0, HT + 0.02, ZF / 2, 0, -Math.PI / 2);         // roof
   for (const sx of [-1, 1]) {
@@ -182,13 +181,15 @@ export function buildCab(livery) {
   visor.position.set(-0.2, HT - 0.24, ZF + 0.07);
   group.add(visor);
 
-  // ---- wiper (outside front upper glass)
+  // ---- wiper (outside the front glass)
   const wiper = new THREE.Group();
   const wb = new GeoBuilder();
-  wb.box(0.025, 0.72, 0.02, 0, 0.36, 0, 0x151515);
-  wb.box(0.03, 0.66, 0.025, 0, 0.42, -0.015, 0x0d0d0d);
+  // top-mounted and hanging down: parked, it lies along the top frame, out of the operator's sightline
+  wb.box(0.025, 0.72, 0.02, 0, -0.36, 0, 0x151515);
+  wb.box(0.03, 0.66, 0.025, 0, -0.42, -0.015, 0x0d0d0d);
+  wb.box(0.06, 0.06, 0.04, 0, 0, 0, 0x151515); // spindle
   wiper.add(meshFrom(wb, Materials.vc, { cast: false }));
-  wiper.position.set(0, 0.98, ZF - 0.03);
+  wiper.position.set(0, HT - 0.07, ZF - 0.03);
   wiper.rotation.z = 1.35;
   group.add(wiper);
 

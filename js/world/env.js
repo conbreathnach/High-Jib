@@ -22,6 +22,22 @@ const _ca = new THREE.Color(), _cb = new THREE.Color(), _cc = new THREE.Color();
 // a camera (not a plain Object3D) so lookAt uses the same -Z convention as the shadow camera
 const _ld = new THREE.Vector3(), _md = new THREE.Vector3();
 const _fc = new THREE.Vector3(), _fs = new THREE.Vector3(), _fp = new THREE.Vector3(), _fm = new THREE.Matrix4(), _fo = new THREE.OrthographicCamera();
+// Stable soft-shadow kernel. three.js rotates its PCF taps with screen-space noise, which made shadow
+// edges crawl and sparkle whenever the view moved; a fixed 4-tap hardware-PCF kernel is smooth and still.
+{
+  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  const re = /float phi = interleavedGradientNoise\( gl_FragCoord\.xy \) \* PI2;[\s\S]*?\) \* 0\.2;/;
+  if (re.test(chunk)) {
+    THREE.ShaderChunk.shadowmap_pars_fragment = chunk.replace(re, `vec2 o = radius * 0.75;
+					shadow = (
+						texture( shadowMap, vec3( shadowCoord.xy + vec2( -o.x, -o.y ), shadowCoord.z ) ) +
+						texture( shadowMap, vec3( shadowCoord.xy + vec2( o.x, -o.y ), shadowCoord.z ) ) +
+						texture( shadowMap, vec3( shadowCoord.xy + vec2( -o.x, o.y ), shadowCoord.z ) ) +
+						texture( shadowMap, vec3( shadowCoord.xy + vec2( o.x, o.y ), shadowCoord.z ) )
+					) * 0.25;`);
+  } else console.warn('High Jib: shadow kernel patch not applied');
+}
+
 function mixHex(out, a, b, t) { _ca.set(a); _cb.set(b); return out.copy(_ca).lerp(_cb, t); }
 
 export class Environment {
@@ -89,6 +105,9 @@ export class Environment {
     scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.position.set(50, 100, 30);
+    // the shadow pass draws layer 0 (solid casters) plus layer 3: shadow-only stand-ins for the crane lattice
+    this.sun.shadow.camera.layers.set(0);
+    this.sun.shadow.camera.layers.enable(3);
     scene.add(this.sun);
     scene.add(this.sun.target);
     this.flash = 0;
@@ -116,12 +135,13 @@ export class Environment {
 
   /**
    * Fit the sun's orthographic shadow camera tightly around the shadow box, as seen from the light.
-   * Only refits when the light direction has moved a little, so shadows stay rock steady in between.
+   * Refits whenever the light direction has moved by a fraction of a texel.
    */
   _fitShadow(lightDir) {
     const box = this.shadowBox;
     if (!box) return;
-    if (this._fitDir && this._fitDir.angleTo(lightDir) < 0.004) return;
+    // refit in sub-texel steps (~0.03°) so shadows creep with the sun instead of visibly jumping
+    if (this._fitDir && this._fitDir.angleTo(lightDir) < 0.0005) return;
     this._fitDir = lightDir.clone();
     this.shadowDirty = true;
     const s = this.sun, cam = s.shadow.camera;

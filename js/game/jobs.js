@@ -404,22 +404,34 @@ export class Jobs {
     const g = this.g;
     const typeId = n.load;
     const src = this._sourceFor(typeId);
+    const stageKey = b.level + ':' + b.stage;
     const onDone = (job) => {
+      // the stage may have moved on while this lift was under way: then it is a leftover, not progress
+      const cur = b.needs[n.index];
+      const valid = b.level + ':' + b.stage === stageKey && cur && cur.load === typeId && (!job.load || job.load.typeId === typeId);
       if (job.load) {
         job.load.state = 'placed';
-        job.load.building = b;
-        if (!b.placed.includes(job.load)) b.placed.push(job.load);
+        if (valid) {
+          job.load.building = b;
+          if (!b.placed.includes(job.load)) b.placed.push(job.load);
+        } else this._cleanupLater(job.load, 60);
       }
-      b.completeNeed(n.index);
+      if (valid) b.completeNeed(n.index);
     };
     const proto = src ? src.load : new Load(typeId, { rng: g.rng.fork('probe' + this.count) });
     let dest = this._destOnBuilding(b, proto);
     if (!dest) {
       // deck is cramped: the gang clears leftovers (anything not part of this stage) and we try again
       this._runCleanups(true);
+      const wantedHere = new Set(b.needs.filter((x) => x.load).map((x) => x.load));
       for (const l of [...g.site.loads]) {
-        if (l.attached || l.state === 'wasteOn' || b.placed.includes(l)) continue;
-        if (b.rect.contains(l.center.x, l.center.z) && l.bottomY > b.topY - 0.5) g.site.removeLoad(l);
+        if (l.attached || l.state === 'wasteOn') continue;
+        if (b.placed.includes(l) && wantedHere.has(l.typeId)) continue;
+        if (b.rect.contains(l.center.x, l.center.z) && l.bottomY > b.topY - 0.5) {
+          const k = b.placed.indexOf(l);
+          if (k >= 0) b.placed.splice(k, 1);
+          g.site.removeLoad(l);
+        }
       }
       dest = this._destOnBuilding(b, proto);
     }
@@ -456,7 +468,8 @@ export class Jobs {
       const b = this.g.site.buildings.find((x) => x.started && !x.done);
       const d2 = b ? this._destOnBuilding(b, load) : null;
       if (!d2) { truck.leave(); return null; }
-      const j = this._liftJob({ load, dest: d2, title: `Unload wagon: ${load.name} → ${d2.label}`, onDone: (job) => { job.load.state = 'placed'; job.load.building = b; b.placed.push(job.load); } });
+      // not part of the stage's work: it's left for the gang to clear, so it can never block the deck
+      const j = this._liftJob({ load, dest: d2, title: `Unload wagon: ${load.name} → ${d2.label}`, onDone: (job) => { job.load.state = 'placed'; this._cleanupLater(job.load, 90); } });
       j.fromTruck = truck;
       return j;
     }

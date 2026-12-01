@@ -1,5 +1,5 @@
 // Service worker: cache the app shell so High Jib works offline once installed.
-const VERSION = 'highjib-v1.1.0';
+const VERSION = 'highjib-v1.2.0';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/vendor/three.min.js',
